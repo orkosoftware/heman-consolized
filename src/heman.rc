@@ -1,0 +1,39 @@
+// Version information, manifest and (in release builds) the icon.
+#include <winver.h>
+#include <winuser.h>
+#include "version.h"
+
+#ifdef HEMAN_ICON
+1 ICON "heman.ico"
+#endif
+
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "heman.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     HEMAN_VER_MAJOR, HEMAN_VER_MINOR, HEMAN_VER_PATCH, 0
+PRODUCTVERSION  HEMAN_VER_MAJOR, HEMAN_VER_MINOR, HEMAN_VER_PATCH, 0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "orkosoftware"
+            VALUE "FileDescription",  "He-Man: The Most Powerful Game in the Universe - Consolized (unofficial PC port)"
+            VALUE "FileVersion",      HEMAN_VERSION
+            VALUE "InternalName",     "heman-consolized"
+            VALUE "OriginalFilename", "heman-consolized.exe"
+            VALUE "ProductName",      "He-Man: The Most Powerful Game in the Universe - Consolized"
+            VALUE "ProductVersion",   HEMAN_VERSION
+            VALUE "LegalCopyright",   "Port code by orkosoftware. The game belongs to its rights holders."
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

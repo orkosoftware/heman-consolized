@@ -1,0 +1,931 @@
+// EGL + OpenGL ES 1.1 -> host OpenGL (compatibility profile on desktop, real GLES1 on Android).
+#include "shared.h"
+#include "settings.h"
+#include <atomic>
+#include <algorithm>
+#include <cmath>
+#include "button_art.h"
+#include "quit_art.h"
+#include "ui_text.h"
+#include "controls.h"
+#include <vector>
+#include <string>
+
+using namespace mem;
+
+#ifndef APIENTRY
+#ifdef _WIN32
+#define APIENTRY __stdcall
+#else
+#define APIENTRY
+#endif
+#endif
+
+typedef unsigned int GLenum;
+typedef unsigned int GLuint;
+typedef int GLint;
+typedef int GLsizei;
+typedef float GLfloat;
+typedef unsigned char GLboolean;
+typedef unsigned int GLbitfield;
+typedef ptrdiff_t GLsizeiptr;
+
+#define GL_FUNCS(X)                                                                 \
+    X(void, glActiveTexture, (GLenum))                                              \
+    X(void, glBindBuffer, (GLenum, GLuint))                                         \
+    X(void, glBindTexture, (GLenum, GLuint))                                        \
+    X(void, glBlendFunc, (GLenum, GLenum))                                          \
+    X(void, glBufferData, (GLenum, GLsizeiptr, const void*, GLenum))                \
+    X(void, glClear, (GLbitfield))                                                  \
+    X(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))                     \
+    X(void, glClientActiveTexture, (GLenum))                                        \
+    X(void, glColor4f, (GLfloat, GLfloat, GLfloat, GLfloat))                        \
+    X(void, glColorPointer, (GLint, GLenum, GLsizei, const void*))                  \
+    X(void, glDeleteBuffers, (GLsizei, const GLuint*))                              \
+    X(void, glDeleteTextures, (GLsizei, const GLuint*))                             \
+    X(void, glDepthFunc, (GLenum))                                                  \
+    X(void, glDepthMask, (GLboolean))                                               \
+    X(void, glDisable, (GLenum))                                                    \
+    X(void, glDisableClientState, (GLenum))                                         \
+    X(void, glDrawArrays, (GLenum, GLint, GLsizei))                                 \
+    X(void, glDrawElements, (GLenum, GLsizei, GLenum, const void*))                 \
+    X(void, glEnable, (GLenum))                                                     \
+    X(void, glEnableClientState, (GLenum))                                          \
+    X(void, glFrontFace, (GLenum))                                                  \
+    X(void, glGenBuffers, (GLsizei, GLuint*))                                       \
+    X(void, glGenTextures, (GLsizei, GLuint*))                                      \
+    X(GLenum, glGetError, ())                                                       \
+    X(void, glGetFloatv, (GLenum, GLfloat*))                                        \
+    X(void, glGetIntegerv, (GLenum, GLint*))                                        \
+    X(const unsigned char*, glGetString, (GLenum))                                  \
+    X(void, glGetTexEnviv, (GLenum, GLenum, GLint*))                                \
+    X(void, glHint, (GLenum, GLenum))                                               \
+    X(void, glLineWidth, (GLfloat))                                                 \
+    X(void, glLoadIdentity, ())                                                     \
+    X(void, glLoadMatrixf, (const GLfloat*))                                        \
+    X(void, glMatrixMode, (GLenum))                                                 \
+    X(void, glMultMatrixf, (const GLfloat*))                                        \
+    X(void, glPointSize, (GLfloat))                                                 \
+    X(void, glPolygonOffset, (GLfloat, GLfloat))                                    \
+    X(void, glPopMatrix, ())                                                        \
+    X(void, glPushMatrix, ())                                                       \
+    X(void, glRotatef, (GLfloat, GLfloat, GLfloat, GLfloat))                        \
+    X(void, glScalef, (GLfloat, GLfloat, GLfloat))                                  \
+    X(void, glScissor, (GLint, GLint, GLsizei, GLsizei))                            \
+    X(void, glTexCoordPointer, (GLint, GLenum, GLsizei, const void*))               \
+    X(void, glTexEnvf, (GLenum, GLenum, GLfloat))                                   \
+    X(void, glTexEnvfv, (GLenum, GLenum, const GLfloat*))                           \
+    X(void, glTexEnvi, (GLenum, GLenum, GLint))                                     \
+    X(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*)) \
+    X(void, glTexParameterf, (GLenum, GLenum, GLfloat))                             \
+    X(void, glTexParameteri, (GLenum, GLenum, GLint))                               \
+    X(void, glTranslatef, (GLfloat, GLfloat, GLfloat))                              \
+    X(void, glVertexPointer, (GLint, GLenum, GLsizei, const void*))                 \
+    X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))                           \
+    X(void, glGenerateMipmap, (GLenum))
+
+#ifdef __ANDROID__
+#define FBO_SUFFIX "OES"
+#else
+#define FBO_SUFFIX ""
+#endif
+#define FBO_FUNCS(X)                                                               \
+    X(void, glBindFramebuffer, (GLenum, GLuint))                                   \
+    X(void, glBindRenderbuffer, (GLenum, GLuint))                                  \
+    X(GLenum, glCheckFramebufferStatus, (GLenum))                                  \
+    X(void, glDeleteFramebuffers, (GLsizei, const GLuint*))                        \
+    X(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))           \
+    X(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))       \
+    X(void, glGenFramebuffers, (GLsizei, GLuint*))                                 \
+    X(void, glGenRenderbuffers, (GLsizei, GLuint*))                                \
+    X(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))
+
+#define DECL(ret, name, args) static ret(APIENTRY* p_##name) args;
+GL_FUNCS(DECL)
+FBO_FUNCS(DECL)
+#undef DECL
+
+static std::atomic<bool> g_loaded{false};
+struct GlTrace { const char* name; u32 a[5]; u32 tid; };
+static GlTrace g_trace[64];
+static std::atomic<u32> g_trace_n{0};
+static inline void trace(const char* n, Ctx& c) {
+    u32 i = g_trace_n++ & 63;
+    g_trace[i] = {n, {c.r(0), c.r(1), c.r(2), c.r(3), c.arg(4)}, cpu::current_tid()};
+}
+void gl_dump_trace() {
+    u32 n = g_trace_n;
+    for (u32 k = n > 64 ? n - 64 : 0; k < n; k++) {
+        auto& t = g_trace[k & 63];
+        log_info("  gl[%u] t%u %s(%x, %x, %x, %x, %x) arr=%u elem=%u", k, t.tid, t.name, t.a[0], t.a[1], t.a[2], t.a[3], t.a[4], 0, 0);
+    }
+}
+static void load_gl() {
+    if (g_loaded) return;
+#define LOAD(ret, name, args) p_##name = (ret(APIENTRY*) args)platform::gl_proc(#name);
+    GL_FUNCS(LOAD)
+#undef LOAD
+#define LOADF(ret, name, args) p_##name = (ret(APIENTRY*) args)platform::gl_proc(#name FBO_SUFFIX); \
+    if (!p_##name) p_##name = (ret(APIENTRY*) args)platform::gl_proc(#name "EXT");
+    FBO_FUNCS(LOADF)
+#undef LOADF
+#ifdef __ANDROID__
+    p_glGenerateMipmap = (decltype(p_glGenerateMipmap))platform::gl_proc("glGenerateMipmapOES");
+#endif
+    g_loaded = true;
+    log_info("GL: %s / %s / %s", p_glGetString(0x1F00), p_glGetString(0x1F01), p_glGetString(0x1F02));
+}
+
+static GLuint g_array_buffer = 0, g_element_buffer = 0;
+// client array tracking (safety net: never let the driver dereference a null client pointer)
+struct ArrState {
+    bool enabled = false; bool null_ptr = true;
+    GLint size = 0; GLenum type = 0; GLsizei stride = 0; const void* ptr = nullptr; GLuint buffer = 0;  // as last set
+    void set(GLint sz, GLenum t, GLsizei st, const void* p, GLuint buf, u32 raw) { null_ptr = !buf && !raw; size = sz; type = t; stride = st; ptr = p; buffer = buf; }
+};
+static ArrState g_vtx, g_col, g_tex[4];
+static int g_client_unit = 0;
+static ArrState* arr_for(GLenum cap) {
+    switch (cap) {
+    case 0x8074: return &g_vtx;                 // VERTEX_ARRAY
+    case 0x8076: return &g_col;                 // COLOR_ARRAY
+    case 0x8078: return &g_tex[g_client_unit];  // TEXTURE_COORD_ARRAY
+    }
+    return nullptr;
+}
+// GLES drivers ignore enabled-but-unset arrays on units with texturing off; desktop drivers fetch them.
+// Temporarily disable any enabled client array whose pointer is null for the duration of a draw.
+struct ArrayFix {
+    int disabled[6]; int n = 0;
+    ArrayFix() {
+        if (g_vtx.enabled && g_vtx.null_ptr) { p_glDisableClientState(0x8074); disabled[n++] = -1; }
+        if (g_col.enabled && g_col.null_ptr) { p_glDisableClientState(0x8076); disabled[n++] = -2; }
+        for (int u = 0; u < 4; u++)
+            if (g_tex[u].enabled && g_tex[u].null_ptr) {
+                p_glClientActiveTexture(0x84C0 + u);
+                p_glDisableClientState(0x8078);
+                disabled[n++] = u;
+            }
+        if (n) p_glClientActiveTexture(0x84C0 + g_client_unit);
+    }
+    ~ArrayFix() {
+        for (int i = 0; i < n; i++) {
+            int d = disabled[i];
+            if (d == -1) p_glEnableClientState(0x8074);
+            else if (d == -2) p_glEnableClientState(0x8076);
+            else { p_glClientActiveTexture(0x84C0 + d); p_glEnableClientState(0x8078); }
+        }
+        if (n) p_glClientActiveTexture(0x84C0 + g_client_unit);
+    }
+};
+static bool vertex_ok() { return !(g_vtx.enabled && g_vtx.null_ptr) && g_vtx.enabled; }
+static void game_bind_fbo(GLenum target, GLuint f);
+static void after_make_current();
+static GLint map_fbo_query(GLint v);
+static const void* gptr(u32 a, bool bound) { return bound ? (const void*)(uintptr_t)a : (a ? ptr(a) : nullptr); }
+
+// ---------------------------------------------------------------- EGL
+HLE(eglGetDisplay) { c.ret(1); }
+HLE(eglInitialize) { if (c.arg(1)) w32(c.arg(1), 1); if (c.arg(2)) w32(c.arg(2), 4); c.ret(1); }
+HLE(eglTerminate) { c.ret(1); }
+HLE(eglGetError) { c.ret(0x3000); }
+HLE(eglChooseConfig) {
+    if (c.arg(2) && c.arg(3) > 0) w32(c.arg(2), 1);
+    if (c.arg(4)) w32(c.arg(4), 1);
+    c.ret(1);
+}
+HLE(eglGetConfigAttrib) {
+    u32 v = 0;
+    switch (c.arg(2)) {
+    case 0x3020: v = 32; break;                                    // BUFFER_SIZE
+    case 0x3021: case 0x3022: case 0x3023: case 0x3024: v = 8; break;
+    case 0x3025: v = 24; break;                                    // DEPTH
+    case 0x3026: v = 8; break;                                     // STENCIL
+    case 0x302E: v = 1; break;                                     // NATIVE_VISUAL_ID (RGBA_8888)
+    case 0x3028: v = 1; break;                                     // CONFIG_ID
+    case 0x3033: v = 4; break;                                     // SURFACE_TYPE window
+    case 0x3040: v = 1; break;                                     // RENDERABLE_TYPE ES1
+    }
+    if (c.arg(3)) w32(c.arg(3), v);
+    c.ret(1);
+}
+HLE(eglCreateWindowSurface) { c.ret(2); }
+HLE(eglCreateContext) { c.ret(3); }
+HLE(eglDestroySurface) { c.ret(1); }
+HLE(eglDestroyContext) { c.ret(1); }
+HLE(eglMakeCurrent) {
+    bool cur = c.arg(3) != 0;
+    platform::gl_make_current(cur);
+    if (cur) {
+        load_gl();
+        after_make_current();
+    }
+    c.ret(1);
+}
+HLE(eglQuerySurface) {
+    int w, h;
+    platform::get_render_size(&w, &h);
+    u32 attr = c.arg(2), out = c.arg(3);
+    if (attr == 0x3057) w32(out, (u32)w);
+    else if (attr == 0x3056) w32(out, (u32)h);
+    else w32(out, 0);
+    c.ret(1);
+}
+HLE(eglSwapBuffers) {
+    gamepad::on_frame();
+    platform::gl_swap();
+    platform::after_frame();
+    c.ret(1);
+}
+
+// ---------------------------------------------------------------- GLES 1.1
+#define F(i) c.farg(i)
+#define I(i) (GLint)c.arg(i)
+#define U(i) (GLuint)c.arg(i)
+HLE(glActiveTexture) { trace("glActiveTexture", c); if (!g_loaded) { c.ret(0); return; } p_glActiveTexture(U(0)); }
+HLE(glBindBuffer) { trace("glBindBuffer", c); if (!g_loaded) { c.ret(0); return; }
+    if (U(0) == 0x8892) g_array_buffer = U(1);
+    else if (U(0) == 0x8893) g_element_buffer = U(1);
+    p_glBindBuffer(U(0), U(1));
+}
+HLE(glBindTexture) { trace("glBindTexture", c); if (!g_loaded) { c.ret(0); return; } p_glBindTexture(U(0), U(1)); }
+HLE(glBlendFunc) { trace("glBlendFunc", c); if (!g_loaded) { c.ret(0); return; } p_glBlendFunc(U(0), U(1)); }
+HLE(glBufferData) { trace("glBufferData", c); if (!g_loaded) { c.ret(0); return; } p_glBufferData(U(0), (GLsizeiptr)c.arg(1), c.arg(2) ? ptr(c.arg(2)) : nullptr, U(3)); }
+HLE(glClear) { trace("glClear", c); if (!g_loaded) { c.ret(0); return; } p_glClear(U(0)); }
+HLE(glClearColor) { trace("glClearColor", c); if (!g_loaded) { c.ret(0); return; } p_glClearColor(F(0), F(1), F(2), F(3)); }
+HLE(glClientActiveTexture) { trace("glClientActiveTexture", c); if (!g_loaded) { c.ret(0); return; } g_client_unit = (U(0) - 0x84C0) & 3; p_glClientActiveTexture(U(0)); }
+HLE(glColor4f) { trace("glColor4f", c); if (!g_loaded) { c.ret(0); return; } p_glColor4f(F(0), F(1), F(2), F(3)); }
+HLE(glColorPointer) { trace("glColorPointer", c); if (!g_loaded) { c.ret(0); return; } g_col.set(I(0), U(1), I(2), gptr(c.arg(3), g_array_buffer), g_array_buffer, c.arg(3)); p_glColorPointer(I(0), U(1), I(2), gptr(c.arg(3), g_array_buffer)); }
+HLE(glTexCoordPointer) { trace("glTexCoordPointer", c); if (!g_loaded) { c.ret(0); return; } g_tex[g_client_unit].set(I(0), U(1), I(2), gptr(c.arg(3), g_array_buffer), g_array_buffer, c.arg(3)); p_glTexCoordPointer(I(0), U(1), I(2), gptr(c.arg(3), g_array_buffer)); }
+HLE(glVertexPointer) { trace("glVertexPointer", c); if (!g_loaded) { c.ret(0); return; } g_vtx.set(I(0), U(1), I(2), gptr(c.arg(3), g_array_buffer), g_array_buffer, c.arg(3)); p_glVertexPointer(I(0), U(1), I(2), gptr(c.arg(3), g_array_buffer)); }
+HLE(glDeleteBuffers) {
+    if (!g_loaded) { c.ret(0); return; }
+    for (GLint i = 0; i < I(0); i++) {
+        GLuint b = mem::r32(c.arg(1) + i * 4);
+        if (b && b == g_array_buffer) g_array_buffer = 0;
+        if (b && b == g_element_buffer) g_element_buffer = 0;
+    }
+    p_glDeleteBuffers(I(0), p<GLuint>(c.arg(1)));
+}
+static void forget_texture(GLuint id);
+HLE(glDeleteTextures) { trace("glDeleteTextures", c); if (!g_loaded) { c.ret(0); return; }
+    for (int i = 0; i < I(0); i++) forget_texture(p<GLuint>(c.arg(1))[i]);
+    p_glDeleteTextures(I(0), p<GLuint>(c.arg(1))); }
+HLE(glDepthFunc) { trace("glDepthFunc", c); if (!g_loaded) { c.ret(0); return; } p_glDepthFunc(U(0)); }
+HLE(glDepthMask) { trace("glDepthMask", c); if (!g_loaded) { c.ret(0); return; } p_glDepthMask((GLboolean)c.arg(0)); }
+HLE(glDisable) { trace("glDisable", c); if (!g_loaded) { c.ret(0); return; } p_glDisable(U(0)); }
+HLE(glEnable) { trace("glEnable", c); if (!g_loaded) { c.ret(0); return; } p_glEnable(U(0)); }
+HLE(glDisableClientState) { trace("glDisableClientState", c); if (!g_loaded) { c.ret(0); return; } if (auto* a = arr_for(U(0))) a->enabled = false; p_glDisableClientState(U(0)); }
+HLE(glEnableClientState) { trace("glEnableClientState", c); if (!g_loaded) { c.ret(0); return; } if (auto* a = arr_for(U(0))) a->enabled = true; p_glEnableClientState(U(0)); }
+HLE(glDrawArrays) { trace("glDrawArrays", c); if (!g_loaded) { c.ret(0); return; } if (!vertex_ok()) return; ArrayFix fix; p_glDrawArrays(U(0), I(1), I(2)); }
+HLE(glDrawElements) { trace("glDrawElements", c); if (!g_loaded) { c.ret(0); return; } if (!vertex_ok()) return; ArrayFix fix; if (!g_element_buffer && !c.arg(3)) return; p_glDrawElements(U(0), I(1), U(2), gptr(c.arg(3), g_element_buffer)); }
+HLE(glFrontFace) { trace("glFrontFace", c); if (!g_loaded) { c.ret(0); return; } p_glFrontFace(U(0)); }
+HLE(glGenBuffers) { trace("glGenBuffers", c); if (!g_loaded) { c.ret(0); return; } p_glGenBuffers(I(0), p<GLuint>(c.arg(1))); }
+HLE(glGenTextures) { trace("glGenTextures", c); if (!g_loaded) { c.ret(0); return; } p_glGenTextures(I(0), p<GLuint>(c.arg(1))); }
+HLE(glGetError) { trace("glGetError", c); if (!g_loaded) { c.ret(0); return; } c.ret(p_glGetError()); }
+HLE(glGetFloatv) { trace("glGetFloatv", c); if (!g_loaded) { c.ret(0); return; } p_glGetFloatv(U(0), p<GLfloat>(c.arg(1))); }
+HLE(glGetIntegerv) { trace("glGetIntegerv", c); if (!g_loaded) { c.ret(0); return; }
+    GLint tmp[16] = {};
+    p_glGetIntegerv(U(0), tmp);
+    if (U(0) == 0x0D33 && tmp[0] > 4096) tmp[0] = 4096;  // MAX_TEXTURE_SIZE
+    if (U(0) == 0x8CA6) tmp[0] = map_fbo_query(tmp[0]);  // FRAMEBUFFER_BINDING
+    int n = 1;
+    switch (U(0)) {
+    case 0x0BA2: case 0x0C10: n = 4; break;  // VIEWPORT, SCISSOR_BOX
+    case 0x0D3A: n = 2; break;               // MAX_VIEWPORT_DIMS
+    }
+    memcpy(ptr(c.arg(1)), tmp, n * 4);
+}
+HLE(glGetString) { trace("glGetString", c); if (!g_loaded) { c.ret(0); return; }
+    static u32 vendor = static_str("Qualcomm");
+    static u32 renderer = static_str("Adreno (TM) 320");
+    static u32 version = static_str("OpenGL ES-CM 1.1");
+    static u32 ext = static_str("GL_OES_framebuffer_object GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_packed_depth_stencil "
+                                "GL_OES_texture_npot GL_OES_blend_subtract GL_OES_element_index_uint");
+    switch (U(0)) {
+    case 0x1F00: c.ret(vendor); break;
+    case 0x1F01: c.ret(renderer); break;
+    case 0x1F02: c.ret(version); break;
+    case 0x1F03: c.ret(ext); break;
+    default: c.ret(0);
+    }
+}
+HLE(glGetTexEnviv) { trace("glGetTexEnviv", c); if (!g_loaded) { c.ret(0); return; } p_glGetTexEnviv(U(0), U(1), p<GLint>(c.arg(2))); }
+HLE(glHint) { trace("glHint", c); if (!g_loaded) { c.ret(0); return; } p_glHint(U(0), U(1)); }
+HLE(glLineWidth) { trace("glLineWidth", c); if (!g_loaded) { c.ret(0); return; } p_glLineWidth(F(0)); }
+HLE(glLoadIdentity) { trace("glLoadIdentity", c); if (!g_loaded) { c.ret(0); return; } p_glLoadIdentity(); }
+HLE(glLoadMatrixf) { trace("glLoadMatrixf", c); if (!g_loaded) { c.ret(0); return; } p_glLoadMatrixf(p<GLfloat>(c.arg(0))); }
+HLE(glMatrixMode) { trace("glMatrixMode", c); if (!g_loaded) { c.ret(0); return; } p_glMatrixMode(U(0)); }
+HLE(glMultMatrixf) { trace("glMultMatrixf", c); if (!g_loaded) { c.ret(0); return; } p_glMultMatrixf(p<GLfloat>(c.arg(0))); }
+HLE(glPointSize) { trace("glPointSize", c); if (!g_loaded) { c.ret(0); return; } p_glPointSize(F(0)); }
+HLE(glPolygonOffset) { trace("glPolygonOffset", c); if (!g_loaded) { c.ret(0); return; } p_glPolygonOffset(F(0), F(1)); }
+HLE(glPopMatrix) { trace("glPopMatrix", c); if (!g_loaded) { c.ret(0); return; } p_glPopMatrix(); }
+HLE(glPushMatrix) { trace("glPushMatrix", c); if (!g_loaded) { c.ret(0); return; } p_glPushMatrix(); }
+HLE(glRotatef) { trace("glRotatef", c); if (!g_loaded) { c.ret(0); return; } p_glRotatef(F(0), F(1), F(2), F(3)); }
+HLE(glScalef) { trace("glScalef", c); if (!g_loaded) { c.ret(0); return; } p_glScalef(F(0), F(1), F(2)); }
+HLE(glScissor) { trace("glScissor", c); if (!g_loaded) { c.ret(0); return; } p_glScissor(I(0), I(1), I(2), I(3)); }
+HLE(glTexEnvf) { trace("glTexEnvf", c); if (!g_loaded) { c.ret(0); return; } p_glTexEnvf(U(0), U(1), F(2)); }
+HLE(glTexEnvfv) { trace("glTexEnvfv", c); if (!g_loaded) { c.ret(0); return; } p_glTexEnvfv(U(0), U(1), p<GLfloat>(c.arg(2))); }
+HLE(glTexEnvi) { trace("glTexEnvi", c); if (!g_loaded) { c.ret(0); return; } p_glTexEnvi(U(0), U(1), I(2)); }
+
+static void apply_filter_override(GLenum target, GLenum pname, GLint& v) {
+    if (!settings::get().smooth_textures) return;
+    if (pname == 0x2800 && v == 0x2600) v = 0x2601;                 // MAG NEAREST -> LINEAR
+    if (pname == 0x2801 && v == 0x2600) v = 0x2601;                 // MIN NEAREST -> LINEAR
+    (void)target;
+}
+HLE(glTexParameteri) { trace("glTexParameteri", c); if (!g_loaded) { c.ret(0); return; }
+    GLint v = I(2);
+    apply_filter_override(U(0), U(1), v);
+    p_glTexParameteri(U(0), U(1), v);
+}
+HLE(glTexParameterf) { trace("glTexParameterf", c); if (!g_loaded) { c.ret(0); return; }
+    GLint v = (GLint)F(2);
+    if (U(1) == 0x2800 || U(1) == 0x2801) {
+        apply_filter_override(U(0), U(1), v);
+        p_glTexParameteri(U(0), U(1), v);
+    } else {
+        p_glTexParameterf(U(0), U(1), F(2));
+    }
+}
+// ---- font atlases whose touch icons show the bound buttons (texpatch). Their GL textures are remembered when the
+// game uploads them, so a change on the Controls screen can repaint them in place.
+struct FontTex { GLuint id; std::string host; bool premul; int w, h; };  // w, h: the picture (the texture may be bigger)
+static std::vector<FontTex> g_font_tex;
+static void forget_texture(GLuint id) {
+    std::erase_if(g_font_tex, [id](const FontTex& f) { return f.id == id; });
+}
+static void note_font_upload(int w, int h, GLenum fmt, GLenum type, const unsigned char* data) {
+    if (fmt != 0x1908 || type != 0x1401) return;  // RGBA / UNSIGNED_BYTE only
+    for (const std::string& host : texpatch::font_files()) {
+        std::vector<unsigned char> img;
+        int iw = 0, ih = 0;
+        if (!texpatch::image_size(host, iw, ih) || iw > w || ih > h || w > iw * 2 || h > ih * 2) continue;
+        // the game pads pictures to power-of-two textures, picture in the top-left corner
+        if (!texpatch::font_image(host, img, iw, ih) || iw > w || ih > h || w > iw * 2 || h > ih * 2) continue;
+        // straight or premultiplied alpha? compare the opaque-ish pixels
+        int straight = 0, premul = 0, n = 0;
+        for (size_t i = 0; i < img.size() && n < 4000; i += 4 * 7) {
+            int a = img[i + 3];
+            if (a < 40) continue;
+            n++;
+            bool s1 = true, s2 = true;
+            for (int k = 0; k < 4; k++) {
+                size_t px = i / 4, x = px % iw, y = px / iw;
+                int v = data[(y * w + x) * 4 + k];
+                int sv = img[i + k], pv = k == 3 ? a : (img[i + k] * a + 127) / 255;
+                s1 &= std::abs(v - sv) <= 2;
+                s2 &= std::abs(v - pv) <= 2;
+            }
+            straight += s1; premul += s2;
+        }
+        if (n < 20 || (straight < n * 9 / 10 && premul < n * 9 / 10)) continue;
+        GLint id = 0;
+        p_glGetIntegerv(0x8069, &id);  // GL_TEXTURE_BINDING_2D
+        forget_texture((GLuint)id);
+        g_font_tex.push_back({(GLuint)id, host, premul > straight, iw, ih});
+        log_info("font atlas %s -> texture %d (%s alpha)", host.c_str(), id, premul > straight ? "premultiplied" : "straight");
+        return;
+    }
+}
+static void refresh_font_textures() {
+    static auto sub = (void(APIENTRY*)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void*))
+        platform::gl_proc("glTexSubImage2D");
+    if (!sub) return;
+    GLint prev = 0;
+    p_glGetIntegerv(0x8069, &prev);
+    for (const FontTex& f : g_font_tex) {
+        std::vector<unsigned char> img;
+        int w = 0, h = 0;
+        if (!texpatch::font_image(f.host, img, w, h) || w != f.w || h != f.h) continue;
+        if (f.premul)
+            for (size_t i = 0; i < img.size(); i += 4)
+                for (int k = 0; k < 3; k++) img[i + k] = (unsigned char)((img[i + k] * img[i + 3] + 127) / 255);
+        p_glBindTexture(0x0DE1, f.id);
+        sub(0x0DE1, 0, 0, 0, w, h, 0x1908, 0x1401, img.data());
+    }
+    p_glBindTexture(0x0DE1, (GLuint)prev);
+    log_info("repainted %d font atlases", (int)g_font_tex.size());
+}
+
+HLE(glTexImage2D) { trace("glTexImage2D", c); if (!g_loaded) { c.ret(0); return; }
+    // (target, level, internalformat, w, h, border, format, type, pixels)
+    GLenum target = U(0);
+    GLint level = I(1), ifmt = I(2);
+    GLsizei w = I(3), h = I(4);
+    GLenum fmt = U(6), type = U(7);
+    u32 px = c.arg(8);
+#ifndef __ANDROID__
+    // GLES unsized formats are valid on desktop compat profiles; BGRA ext not used by this game.
+#endif
+    p_glTexImage2D(target, level, ifmt, w, h, I(5), fmt, type, px ? ptr(px) : nullptr);
+    if (target == 0x0DE1 && level == 0 && px) note_font_upload(w, h, fmt, type, (const unsigned char*)ptr(px));
+}
+HLE(glTranslatef) { trace("glTranslatef", c); if (!g_loaded) { c.ret(0); return; } p_glTranslatef(F(0), F(1), F(2)); }
+HLE(glViewport) { trace("glViewport", c); if (!g_loaded) { c.ret(0); return; } p_glViewport(I(0), I(1), I(2), I(3)); }
+
+HLE(glBindFramebufferOES) { trace("glBindFramebufferOES", c); if (!g_loaded) { c.ret(0); return; }
+    game_bind_fbo(U(0), U(1));
+}
+HLE(glBindRenderbufferOES) { trace("glBindRenderbufferOES", c); if (!g_loaded) { c.ret(0); return; } p_glBindRenderbuffer(U(0), U(1)); }
+HLE(glCheckFramebufferStatusOES) { trace("glCheckFramebufferStatusOES", c); if (!g_loaded) { c.ret(0); return; } c.ret(p_glCheckFramebufferStatus(U(0))); }
+HLE(glDeleteFramebuffersOES) { trace("glDeleteFramebuffersOES", c); if (!g_loaded) { c.ret(0); return; } p_glDeleteFramebuffers(I(0), p<GLuint>(c.arg(1))); }
+HLE(glFramebufferRenderbufferOES) { trace("glFramebufferRenderbufferOES", c); if (!g_loaded) { c.ret(0); return; } p_glFramebufferRenderbuffer(U(0), U(1), U(2), U(3)); }
+HLE(glFramebufferTexture2DOES) { trace("glFramebufferTexture2DOES", c); if (!g_loaded) { c.ret(0); return; } p_glFramebufferTexture2D(U(0), U(1), U(2), U(3), I(4)); }
+HLE(glGenFramebuffersOES) { trace("glGenFramebuffersOES", c); if (!g_loaded) { c.ret(0); return; } p_glGenFramebuffers(I(0), p<GLuint>(c.arg(1))); }
+HLE(glGenRenderbuffersOES) { trace("glGenRenderbuffersOES", c); if (!g_loaded) { c.ret(0); return; } p_glGenRenderbuffers(I(0), p<GLuint>(c.arg(1))); }
+HLE(glRenderbufferStorageOES) { trace("glRenderbufferStorageOES", c); if (!g_loaded) { c.ret(0); return; }
+    GLenum f = U(1);
+#ifndef __ANDROID__
+    if (f == 0x8D62) f = 0x8051;      // RGB565_OES -> RGB8
+    if (f == 0x88F0) f = 0x88F0;      // DEPTH24_STENCIL8 same
+#endif
+    p_glRenderbufferStorage(U(0), f, I(2), I(3));
+}
+
+// ---------------------------------------------------------------- presentation
+// The game renders into an offscreen framebuffer of fixed size; on swap it is drawn (filtered, aspect-preserving)
+// to the window: a blit on desktop, a textured quad on OpenGL ES 1.1 (Android).
+#ifdef __ANDROID__
+#include "gles_overlay.h"
+#define OV_COLOR ov::color
+#define GEN_MIPMAP "glGenerateMipmapOES"
+#else
+#define OV_COLOR p_glColor4f
+#define GEN_MIPMAP "glGenerateMipmap"
+#endif
+#include <SDL3/SDL.h>
+static SDL_Window* g_win = nullptr;
+static int g_rw = 1280, g_rh = 720;
+static GLuint g_fbo = 0, g_fbo_color = 0, g_fbo_depth = 0;
+static GLuint g_game_fbo = 0;  // what the game believes is bound (0 = "window")
+static void(APIENTRY* p_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+static GLboolean(APIENTRY* p_glIsEnabled)(GLenum);
+
+void present::init(SDL_Window* w, int* rw, int* rh) {
+    g_win = w;
+    int pw, ph;
+    SDL_GetWindowSizeInPixels(w, &pw, &ph);
+#ifdef __ANDROID__
+    if (pw < ph) ph = pw * 9 / 16;  // an upright split-screen window: a landscape picture inside it
+#endif
+    float s = settings::get().render_scale;
+    g_rw = std::max(320, (int)(pw * s));
+    g_rh = std::max(240, (int)(ph * s));
+    *rw = g_rw;
+    *rh = g_rh;
+}
+static void ensure_fbo() {
+    if (g_fbo) return;
+#ifndef __ANDROID__
+    p_glBlitFramebuffer = (decltype(p_glBlitFramebuffer))platform::gl_proc("glBlitFramebuffer");
+#endif
+    p_glIsEnabled = (decltype(p_glIsEnabled))platform::gl_proc("glIsEnabled");
+    p_glGenFramebuffers(1, &g_fbo);
+    p_glGenRenderbuffers(1, &g_fbo_color);
+    p_glGenRenderbuffers(1, &g_fbo_depth);
+#ifdef __ANDROID__
+    GLint prev = 0;
+    p_glGetIntegerv(0x8069, &prev);
+    p_glGenTextures(1, &g_fbo_color);
+    p_glBindTexture(0x0DE1, g_fbo_color);
+    p_glTexImage2D(0x0DE1, 0, 0x1908, g_rw, g_rh, 0, 0x1908, 0x1401, nullptr);
+    p_glTexParameteri(0x0DE1, 0x2801, 0x2601); p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
+    p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
+    p_glBindTexture(0x0DE1, (GLuint)prev);
+#else
+    p_glBindRenderbuffer(0x8D41, g_fbo_color);
+    p_glRenderbufferStorage(0x8D41, 0x8058 /*RGBA8*/, g_rw, g_rh);
+#endif
+    p_glBindRenderbuffer(0x8D41, g_fbo_depth);
+    p_glRenderbufferStorage(0x8D41, 0x88F0 /*DEPTH24_STENCIL8*/, g_rw, g_rh);
+    p_glBindRenderbuffer(0x8D41, 0);
+    p_glBindFramebuffer(0x8D40, g_fbo);
+#ifdef __ANDROID__
+    p_glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, g_fbo_color, 0);
+#else
+    p_glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, g_fbo_color);
+#endif
+    p_glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, g_fbo_depth);
+    p_glFramebufferRenderbuffer(0x8D40, 0x8D20, 0x8D41, g_fbo_depth);
+    GLenum st = p_glCheckFramebufferStatus(0x8D40);
+    if (st != 0x8CD5) log_info("main FBO incomplete: %x", st);
+}
+static GLuint real_fbo(GLuint game) { return game == 0 ? g_fbo : game; }
+static void letterbox(int ww, int wh, int* x, int* y, int* w, int* h) {
+    float sx = (float)ww / g_rw, sy = (float)wh / g_rh;
+    float s = std::min(sx, sy);
+    *w = (int)(g_rw * s + 0.5f);
+    *h = (int)(g_rh * s + 0.5f);
+    *x = (ww - *w) / 2;
+    *y = (wh - *h) / 2;
+}
+std::vector<int> g_shot_frames;
+int g_shot_every = 0;
+static int g_frame = 0;
+static s64 g_fps_t0 = 0;
+static void save_bmp(const std::string& path, int w, int h, const std::vector<u8>& rgba) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return;
+    u32 rowsz = w * 3, pad = (4 - rowsz % 4) % 4, size = 54 + (rowsz + pad) * h;
+    u8 hdr[54] = {'B', 'M'};
+    memcpy(hdr + 2, &size, 4); u32 off = 54; memcpy(hdr + 10, &off, 4); u32 hs = 40; memcpy(hdr + 14, &hs, 4);
+    memcpy(hdr + 18, &w, 4); memcpy(hdr + 22, &h, 4); u16 planes = 1, bpp = 24; memcpy(hdr + 26, &planes, 2); memcpy(hdr + 28, &bpp, 2);
+    fwrite(hdr, 1, 54, f);
+    std::vector<u8> row(rowsz + pad);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) { const u8* p = &rgba[(y * w + x) * 4]; row[x * 3] = p[2]; row[x * 3 + 1] = p[1]; row[x * 3 + 2] = p[0]; }
+        fwrite(row.data(), 1, row.size(), f);
+    }
+    fclose(f);
+}
+// Controller focus highlight, drawn on the window after the game image is composed.
+// The Controls screen (controls.cpp), in UI units (ow x oh) placed at (bx, by) with scale (sx, sy).
+using GlV = void(APIENTRY*)();
+using GlVU = void(APIENTRY*)(GLuint);
+using GlVtx = void(APIENTRY*)(float, float);
+static void draw_controls(const controls::View& cv, float bx, float by, float sx, float sy, float ow, float oh,
+                          GlVU begin, GlV end, GlVtx vtx) {
+#ifdef __ANDROID__
+    const auto texCoord = ov::texcoord;
+#else
+    static auto texCoord = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
+#endif
+    static auto genMip = (void(APIENTRY*)(GLenum))platform::gl_proc(GEN_MIPMAP);
+    static GLuint text_tex[ui_text::COUNT], pill_all[glyphs::STYLES][glyphs::COUNT], round_all[glyphs::STYLES][glyphs::COUNT];
+    const int style = bindings::style();
+    GLuint *pill_tex = pill_all[style], *round_tex = round_all[style];
+    auto make = [&](GLuint& t, int w, int h, const unsigned char* rgba) {
+        p_glGenTextures(1, &t);
+        p_glBindTexture(0x0DE1, t);
+        p_glTexParameteri(0x0DE1, 0x2801, genMip ? 0x2703 : 0x2601);
+        p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
+        p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        p_glTexImage2D(0x0DE1, 0, 0x1908, w, h, 0, 0x1908, 0x1401, rgba);
+        if (genMip) genMip(0x0DE1);
+    };
+    if (!text_tex[0]) {
+        for (int i = 0; i < ui_text::COUNT; i++) {
+            const auto& m = ui_text::MASKS[i];
+            std::vector<unsigned char> px(size_t(m.w) * m.h * 4);
+            for (int j = 0; j < m.w * m.h; j++) { px[j * 4] = px[j * 4 + 1] = px[j * 4 + 2] = 255; px[j * 4 + 3] = m.a[j]; }
+            make(text_tex[i], m.w, m.h, px.data());
+        }
+        for (int s = 0; s < glyphs::STYLES; s++)
+            for (int i = 0; i < glyphs::COUNT; i++) {
+                make(pill_all[s][i], glyphs::PILL_W, glyphs::PILL_H, glyphs::pill(s, i));
+                make(round_all[s][i], glyphs::SIZE, glyphs::SIZE, glyphs::round(s, i));
+            }
+    }
+    auto X = [&](float u) { return bx + u * sx; };
+    auto Y = [&](float v) { return by + v * sy; };
+    auto rect = [&](float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
+        p_glDisable(0x0DE1);
+        OV_COLOR(r, g, b, a);
+        begin(0x0007);
+        vtx(X(x0), Y(y0)); vtx(X(x1), Y(y0)); vtx(X(x1), Y(y1)); vtx(X(x0), Y(y1));
+        end();
+    };
+    auto frame = [&](float x0, float y0, float x1, float y1, float t, float r, float g, float b, float a) {
+        rect(x0, y0, x1, y0 + t, r, g, b, a); rect(x0, y1 - t, x1, y1, r, g, b, a);
+        rect(x0, y0, x0 + t, y1, r, g, b, a); rect(x1 - t, y0, x1, y1, r, g, b, a);
+    };
+    auto quad = [&](GLuint t, float x0, float y0, float x1, float y1, float r, float g, float b, float a) {
+        p_glEnable(0x0DE1);
+        p_glTexEnvi(0x2300, 0x2200, 0x2100);  // MODULATE
+        p_glBindTexture(0x0DE1, t);
+        OV_COLOR(r, g, b, a);
+        begin(0x0007);
+        texCoord(0, 0); vtx(X(x0), Y(y0)); texCoord(1, 0); vtx(X(x1), Y(y0));
+        texCoord(1, 1); vtx(X(x1), Y(y1)); texCoord(0, 1); vtx(X(x0), Y(y1));
+        end();
+    };
+    // text: h = height of the word's box (ascent + descent); align 0 left, 1 centre, 2 right; returns width
+    auto text = [&](int id, float x, float ymid, float h, int align, float r, float g, float b, float a) {
+        const auto& m = ui_text::MASKS[id];
+        float w = h * m.w / m.h;
+        float x0 = align == 0 ? x : align == 1 ? x - w / 2 : x - w;
+        quad(text_tex[id], x0, ymid - h / 2, x0 + w, ymid + h / 2, r, g, b, a);
+        return w;
+    };
+    float pulse = 0.6f + 0.4f * std::sin(platform::now_ns() / 1e9 * 6.0);
+    rect(0, 0, ow, oh, 0, 0, 0, 0.62f);
+    const float PW = 700, PH = 610;
+    float px0 = (ow - PW) / 2, py0 = (oh - PH) / 2, px1 = px0 + PW, py1 = py0 + PH;
+    rect(px0, py0, px1, py1, 0.04f, 0.13f, 0.24f, 0.96f);
+    frame(px0, py0, px1, py1, 4, 1.0f, 0.84f, 0.25f, 1);
+    text(ui_text::TITLE, ow / 2, py0 + 40, 50, 1, 1.0f, 0.84f, 0.25f, 1);
+    // tabs: LB [HE-MAN] [SHE-RA] RB
+    {
+        const float TW = 170, TH = 40, ty = py0 + 98;
+        for (int t = 0; t < 2; t++) {
+            float tx0 = ow / 2 + (t == 0 ? -TW - 6 : 6), tx1 = tx0 + TW;
+            bool on = cv.tab == t;
+            float r = t ? 1.0f : 1.0f, g = t ? 0.55f : 0.84f, b = t ? 0.82f : 0.25f;  // He-Man gold, She-Ra pink
+            if (on) { rect(tx0, ty - TH / 2, tx1, ty + TH / 2, r, g, b, 0.22f); frame(tx0, ty - TH / 2, tx1, ty + TH / 2, 3, r, g, b, 1); }
+            else frame(tx0, ty - TH / 2, tx1, ty + TH / 2, 2, 0.6f, 0.65f, 0.75f, 0.5f);
+            text(t ? ui_text::TAB_SHE : ui_text::TAB_HE, (tx0 + tx1) / 2, ty, 26, 1, on ? r : 0.7f, on ? g : 0.72f, on ? b : 0.8f, on ? 1 : 0.7f);
+        }
+        float pw = 64, ph = pw * glyphs::PILL_H / glyphs::PILL_W;
+        float lx = ow / 2 - TW - 6 - 14 - pw, rx = ow / 2 + TW + 6 + 14;
+        quad(pill_tex[glyphs::LB], lx, ty - ph / 2, lx + pw, ty + ph / 2, 1, 1, 1, cv.tab == 0 ? 0.35f : 1);
+        quad(pill_tex[glyphs::RB], rx, ty - ph / 2, rx + pw, ty + ph / 2, 1, 1, 1, cv.tab == 1 ? 0.35f : 1);
+    }
+    rect(px0 + 24, py0 + 126, px1 - 24, py0 + 129, 1.0f, 0.84f, 0.25f, 0.5f);
+    // each row: the move's name and, under it, how to do it
+    static const int name_he[bindings::ACTION_COUNT] = {ui_text::JUMP, ui_text::ATTACK, ui_text::AXE, ui_text::THUNDER,
+                                                         ui_text::TORNADO, ui_text::SUMMON, ui_text::IHTP, ui_text::PAUSE};
+    static const int name_she[bindings::ACTION_COUNT] = {ui_text::JUMP, ui_text::ATTACK, ui_text::SR_THRUST, ui_text::SR_DODGE,
+                                                          ui_text::SR_WAVE, ui_text::SR_SWIFT, ui_text::SR_HONOR, ui_text::PAUSE};
+    static const int hint_he[bindings::ACTION_COUNT] = {ui_text::H_JUMP, ui_text::H_ATTACK, ui_text::H_AXE, ui_text::H_THUNDER,
+                                                         ui_text::H_TORNADO, ui_text::H_SUMMON, ui_text::H_IHTP, -1};
+    static const int hint_she[bindings::ACTION_COUNT] = {ui_text::H_JUMP, ui_text::H_SR_ATTACK, ui_text::H_SR_THRUST, ui_text::H_SR_DODGE,
+                                                          ui_text::H_SR_WAVE, ui_text::H_SUMMON, ui_text::H_SR_HONOR, -1};
+    const int* name = cv.tab ? name_she : name_he;
+    const int* hint = cv.tab ? hint_she : hint_he;
+    const float RY = py0 + 135, RH = 43.5f;
+    for (int a = 0; a < bindings::ACTION_COUNT; a++) {
+        float y0 = RY + a * RH, y1 = y0 + RH - 5, ym = (y0 + y1) / 2;
+        bool sel = a == cv.sel;
+        if (cv.flash == a || cv.flash == -2) rect(px0 + 20, y0, px1 - 20, y1, 1.0f, 0.84f, 0.25f, 0.4f * cv.flash_t);
+        if (sel) {
+            rect(px0 + 20, y0, px1 - 20, y1, 1.0f, 0.84f, 0.25f, 0.16f);
+            frame(px0 + 20, y0, px1 - 20, y1, 3, 1.0f, 0.84f, 0.25f, cv.waiting ? 1.0f : pulse);
+        }
+        if (hint[a] < 0) text(name[a], px0 + 40, ym, 28, 0, 1, 1, 1, 1);
+        else {
+            text(name[a], px0 + 40, ym - 8, 21, 0, 1, 1, 1, 1);
+            text(hint[a], px0 + 40, ym + 10.5f, 14, 0, 0.72f, 0.78f, 0.88f, 1);
+        }
+        if (sel && cv.waiting) {
+            text(ui_text::WAIT, px1 - 40, ym, 28, 2, 1.0f, 0.84f, 0.25f, pulse);
+        } else {
+            float pw = 68, ph = pw * glyphs::PILL_H / glyphs::PILL_W;
+            quad(pill_tex[cv.bind[a]], px1 - 40 - pw, ym - ph / 2, px1 - 40, ym + ph / 2, 1, 1, 1, 1);
+        }
+    }
+    // the last row: which controller's buttons to show
+    {
+        static const int value[2][bindings::STYLE_COUNT] = {{ui_text::V_AUTO_XBOX, ui_text::V_AUTO_PS, ui_text::V_AUTO_SWITCH},
+                                                             {ui_text::V_XBOX, ui_text::V_PS, ui_text::V_SWITCH}};
+        float y0 = RY + controls::TYPE_ROW * RH, y1 = y0 + RH - 5, ym = (y0 + y1) / 2;
+        bool sel = cv.sel == controls::TYPE_ROW;
+        if (sel) {
+            rect(px0 + 20, y0, px1 - 20, y1, 1.0f, 0.84f, 0.25f, 0.16f);
+            frame(px0 + 20, y0, px1 - 20, y1, 3, 1.0f, 0.84f, 0.25f, pulse);
+        }
+        text(ui_text::CTYPE, px0 + 40, ym - 8, 21, 0, 1, 1, 1, 1);
+        text(ui_text::H_CTYPE, px0 + 40, ym + 10.5f, 14, 0, 0.72f, 0.78f, 0.88f, 1);
+        float vx = px1 - 40, a = sel ? 1.0f : 0.45f;
+        vx -= text(ui_text::ARROW_R, vx, ym, 28, 2, 1.0f, 0.84f, 0.25f, a) + 12;
+        vx -= text(value[cv.type ? 1 : 0][style], vx, ym, 26, 2, 1, 1, 1, 1) + 12;
+        text(ui_text::ARROW_L, vx, ym, 28, 2, 1.0f, 0.84f, 0.25f, a);
+    }
+    // footer: A change, X defaults, B done
+    float fy = py0 + PH - 62, gs = 38;
+    struct Hint { int glyph, word; } hints[] = {{bindings::accept_button(), ui_text::CHANGE}, {glyphs::X, ui_text::DEFAULTS}, {bindings::back_button(), ui_text::DONE}};
+    float total = 0;
+    for (auto& h : hints) total += gs + 8 + 26.0f * ui_text::MASKS[h.word].w / ui_text::MASKS[h.word].h + 36;
+    total -= 36;
+    float x = ow / 2 - total / 2;
+    for (auto& h : hints) {
+        quad(round_tex[h.glyph], x, fy - gs / 2, x + gs, fy + gs / 2, 1, 1, 1, cv.waiting ? 0.35f : 1);
+        x += gs + 8;
+        x += text(h.word, x, fy, 26, 0, 1, 1, 1, cv.waiting ? 0.35f : 1) + 36;
+    }
+    text(style == bindings::PLAYSTATION ? ui_text::NOTE_PS : ui_text::NOTE, ow / 2, py0 + PH - 22, 20, 1, 0.75f, 0.8f, 0.88f, 1);
+}
+
+static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
+    gamepad::HudGlyph hud[8];
+    int nglyph = gamepad::hud_glyphs(hud, 8);
+    {
+        static int seen_gen = 0;
+        int gen = controls::generation();
+        if (gen != seen_gen) { seen_gen = gen; refresh_font_textures(); }
+    }
+    controls::View cv = controls::view();
+    if (cv.open) nglyph = 0;
+    if (!menu::g_focus_visible && !nglyph && !cv.open) return;
+    static float ow = 0, oh = 0;
+    if (!ow) {
+        u32 fw = elf::sym("_ZN10DeviceInfo22getOrientedScreenWidthEv"), fh = elf::sym("_ZN10DeviceInfo23getOrientedScreenHeightEv");
+        u32 a = fw ? cpu::call(fw, {}) : 0, b = fh ? cpu::call(fh, {}) : 0;
+        memcpy(&ow, &a, 4); memcpy(&oh, &b, 4);
+        if (ow <= 0 || oh <= 0) { ow = 1136; oh = 639; }
+        log_info("UI space %.0fx%.0f", ow, oh);
+    }
+    using V = void(APIENTRY*)();
+    using VU = void(APIENTRY*)(GLuint);
+#ifdef __ANDROID__
+    // the state is saved and restored around the whole final picture (present::swap)
+    const auto begin = ov::begin; const auto end = ov::end; const auto vtx = ov::vertex;
+    auto ortho = [](double l, double r, double b, double t, double n, double f) { ov::p_orthof((float)l, (float)r, (float)b, (float)t, (float)n, (float)f); };
+    auto popClient = [] {}; auto popAttrib = [] {};
+#else
+    static auto pushAttrib = (VU)platform::gl_proc("glPushAttrib");
+    static auto popAttrib = (V)platform::gl_proc("glPopAttrib");
+    static auto pushClient = (VU)platform::gl_proc("glPushClientAttrib");
+    static auto popClient = (V)platform::gl_proc("glPopClientAttrib");
+    static auto ortho = (void(APIENTRY*)(double, double, double, double, double, double))platform::gl_proc("glOrtho");
+    static auto begin = (VU)platform::gl_proc("glBegin");
+    static auto end = (V)platform::gl_proc("glEnd");
+    static auto vtx = (void(APIENTRY*)(float, float))platform::gl_proc("glVertex2f");
+    static auto useProgram = (VU)platform::gl_proc("glUseProgram");
+    if (!pushAttrib || !begin) return;
+    pushAttrib(0x000FFFFF);
+    pushClient(0xFFFFFFFF);
+    if (useProgram) useProgram(0);
+#endif
+    p_glMatrixMode(0x1701); p_glPushMatrix(); p_glLoadIdentity();
+    ortho(0, ww, wh, 0, -1, 1);
+    p_glMatrixMode(0x1700); p_glPushMatrix(); p_glLoadIdentity();
+    p_glMatrixMode(0x1702); p_glPushMatrix(); p_glLoadIdentity();
+    p_glViewport(0, 0, ww, wh);
+#ifndef __ANDROID__
+    for (int u = 0; u < 4; u++) { p_glActiveTexture(0x84C0 + u); p_glDisable(0x0DE1); }
+#endif
+    p_glActiveTexture(0x84C0);
+    p_glDisable(0x0B71); p_glDisable(0x0B44); p_glDisable(0x0BC0); p_glDisable(0x0C11); p_glDisable(0x0B50);
+    p_glEnable(0x0BE2); p_glBlendFunc(0x0302, 0x0303);
+    float sx = lw / ow, sy = lh / oh;
+    if (nglyph) {
+        // controller button glyphs on the HUD buttons (textures built once from button_art.h, mipmapped)
+        // (index glyphs::COUNT: the title screen's Quit button art)
+        static GLuint all[glyphs::STYLES][glyphs::COUNT + 1];
+        const int style = bindings::style();
+        GLuint* tex = all[style];
+        static auto genMip = (void(APIENTRY*)(GLenum))platform::gl_proc(GEN_MIPMAP);
+#ifdef __ANDROID__
+        const auto texCoord = ov::texcoord;
+#else
+        static auto texCoord = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
+#endif
+        if (!tex[0]) {
+            p_glGenTextures(glyphs::COUNT + 1, tex);
+            for (int i = 0; i <= glyphs::COUNT; i++) {
+                p_glBindTexture(0x0DE1, tex[i]);
+                p_glTexParameteri(0x0DE1, 0x2801, genMip ? 0x2703 : 0x2601);  // MIN: LINEAR_MIPMAP_LINEAR
+                p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
+                p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
+                p_glTexImage2D(0x0DE1, 0, 0x1908, glyphs::SIZE, glyphs::SIZE, 0, 0x1908, 0x1401, i < glyphs::COUNT ? glyphs::round(style, i) : quit_art::DATA);
+                if (genMip) genMip(0x0DE1);
+            }
+        }
+        p_glEnable(0x0DE1);
+        p_glTexEnvi(0x2300, 0x2200, 0x2100);  // GL_MODULATE
+        for (int i = 0; i < nglyph; i++) {
+            const auto& g = hud[i];
+            float gx0 = lx + g.x * sx, gy0 = (wh - ly - lh) + g.y * sy, gx1 = gx0 + g.size * sx, gy1 = gy0 + g.size * sy;
+            p_glBindTexture(0x0DE1, tex[g.glyph]);
+            OV_COLOR(1, 1, 1, g.alpha);
+            begin(0x0007);
+            texCoord(0, 0); vtx(gx0, gy0); texCoord(1, 0); vtx(gx1, gy0);
+            texCoord(1, 1); vtx(gx1, gy1); texCoord(0, 1); vtx(gx0, gy1);
+            end();
+        }
+        p_glDisable(0x0DE1);
+    }
+    if (menu::g_focus_visible && !cv.open) {
+    float x0 = lx + menu::g_focus_rect[0] * sx, y0 = (wh - ly - lh) + menu::g_focus_rect[1] * sy;
+    float x1 = x0 + menu::g_focus_rect[2] * sx, y1 = y0 + menu::g_focus_rect[3] * sy;
+    // the selection lights up: a soft, pulsing additive glow with no hard edge (rounded, almost oval), brightest
+    // just inside its outline and fading out beyond it
+    float pulse = 0.75f + 0.25f * std::sin(platform::now_ns() / 1e9 * 4.0);
+    float u = std::max(1.0f, wh / 720.0f);  // pixels per 720p pixel
+    float rad = std::min(x1 - x0, y1 - y0) * 0.45f;
+    static auto shade = (void(APIENTRY*)(GLenum))platform::gl_proc("glShadeModel");
+    if (shade) shade(0x1D01);  // GL_SMOOTH
+    p_glBlendFunc(0x0302, 0x0001);  // additive: SRC_ALPHA, ONE
+    // ring between the rounded outline grown by d0 and by d1, alpha a0 -> a1
+    auto ring = [&](float d0, float d1, float a0, float a1) {
+        begin(0x0005);  // GL_TRIANGLE_STRIP
+        const float cx[4] = {x1 - rad, x0 + rad, x0 + rad, x1 - rad}, cy[4] = {y0 + rad, y0 + rad, y1 - rad, y1 - rad};
+        for (int k = 0; k <= 4 * 10; k++) {
+            int corner = (k / 10) % 4, step = k % 10;
+            if (k == 4 * 10) { corner = 0; step = 0; }
+            float ang = (corner * 90.0f + step * 90.0f / 10) * 3.14159265f / 180.0f;
+            // corners go top-right, top-left, bottom-left, bottom-right; screen y grows downward
+            float dx = std::cos(ang), dy = -std::sin(ang);
+            OV_COLOR(1.0f, 0.88f, 0.5f, a0);
+            vtx(cx[corner] + dx * (rad + d0), cy[corner] + dy * (rad + d0));
+            OV_COLOR(1.0f, 0.88f, 0.5f, a1);
+            vtx(cx[corner] + dx * (rad + d1), cy[corner] + dy * (rad + d1));
+        }
+        end();
+    };
+    // the core between the corner centres (the rings start at its edge)
+    OV_COLOR(1.0f, 0.88f, 0.5f, 0.16f * pulse);
+    begin(0x0007);
+    vtx(x0 + rad, y0 + rad); vtx(x1 - rad, y0 + rad); vtx(x1 - rad, y1 - rad); vtx(x0 + rad, y1 - rad);
+    end();
+    ring(-rad, -rad * 0.4f, 0.16f * pulse, 0.22f * pulse);  // the middle brightens a little
+    ring(-rad * 0.4f, 0, 0.22f * pulse, 0.55f * pulse);     // more towards the outline
+    ring(0, 26 * u, 0.55f * pulse, 0);                     // and fades out past it
+    p_glBlendFunc(0x0302, 0x0303);
+    }
+    if (cv.open) draw_controls(cv, lx, wh - ly - lh, sx, sy, ow, oh, begin, end, vtx);
+    p_glMatrixMode(0x1702); p_glPopMatrix();
+    p_glMatrixMode(0x1701); p_glPopMatrix();
+    p_glMatrixMode(0x1700); p_glPopMatrix();
+    popClient();
+    popAttrib();
+}
+
+void present::swap() {
+    g_frame++;
+    s64 now = platform::now_ns();
+    if (!g_fps_t0) g_fps_t0 = now;
+    if (g_frame % 300 == 0) { log_info("frame %d, %.1f fps", g_frame, 300.0 * 1e9 / (now - g_fps_t0)); g_fps_t0 = now; }
+    int ww, wh;
+    SDL_GetWindowSizeInPixels(g_win, &ww, &wh);
+    int x, y, w, h;
+    letterbox(ww, wh, &x, &y, &w, &h);
+#ifdef __ANDROID__
+    ov::save();
+    p_glBindFramebuffer(0x8D40, 0);
+    p_glViewport(0, 0, ww, wh);
+    GLfloat cc[4];
+    p_glGetFloatv(0x0C22, cc);
+    p_glClearColor(0, 0, 0, 1);
+    p_glClear(0x4000);
+    p_glClearColor(cc[0], cc[1], cc[2], cc[3]);
+    ov::p_colorMask(1, 1, 1, 0);  // the screen stays opaque
+    {
+        p_glMatrixMode(0x1701); p_glPushMatrix(); p_glLoadIdentity();
+        ov::p_orthof(0, (float)ww, 0, (float)wh, -1, 1);
+        p_glMatrixMode(0x1700); p_glPushMatrix(); p_glLoadIdentity();
+        p_glMatrixMode(0x1702); p_glPushMatrix(); p_glLoadIdentity();
+        p_glEnable(0x0DE1);
+        p_glBindTexture(0x0DE1, g_fbo_color);
+        GLint filter = (w == g_rw && h == g_rh) || !settings::get().smooth_upscale ? 0x2600 : 0x2601;
+        p_glTexParameteri(0x0DE1, 0x2800, filter); p_glTexParameteri(0x0DE1, 0x2801, filter);
+        ov::color(1, 1, 1, 1);
+        ov::begin(0x0007);
+        ov::texcoord(0, 0); ov::vertex((float)x, (float)y); ov::texcoord(1, 0); ov::vertex((float)(x + w), (float)y);
+        ov::texcoord(1, 1); ov::vertex((float)(x + w), (float)(y + h)); ov::texcoord(0, 1); ov::vertex((float)x, (float)(y + h));
+        ov::end();
+        p_glDisable(0x0DE1);
+        p_glMatrixMode(0x1702); p_glPopMatrix();
+        p_glMatrixMode(0x1701); p_glPopMatrix();
+        p_glMatrixMode(0x1700); p_glPopMatrix();
+    }
+#else
+    GLboolean sc = p_glIsEnabled(0x0C11);
+    if (sc) p_glDisable(0x0C11);
+    p_glBindFramebuffer(0x8CA8, g_fbo);   // READ
+    p_glBindFramebuffer(0x8CA9, 0);       // DRAW
+    GLfloat cc[4];
+    p_glGetFloatv(0x0C22, cc);
+    p_glClearColor(0, 0, 0, 1);
+    p_glClear(0x4000);
+    p_glClearColor(cc[0], cc[1], cc[2], cc[3]);
+    bool same = (w == g_rw && h == g_rh);
+    p_glBlitFramebuffer(0, 0, g_rw, g_rh, x, y, x + w, y + h, 0x4000,
+                        same || !settings::get().smooth_upscale ? 0x2600 : 0x2601);
+#endif
+    draw_focus_overlay(ww, wh, x, y, w, h);
+    if ((g_shot_every && g_frame % g_shot_every == 0) || std::find(g_shot_frames.begin(), g_shot_frames.end(), g_frame) != g_shot_frames.end()) {
+        static auto readpx = (void(APIENTRY*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))platform::gl_proc("glReadPixels");
+        std::vector<u8> px((size_t)ww * wh * 4);
+#ifndef __ANDROID__
+        p_glBindFramebuffer(0x8CA8, 0);
+#endif
+        readpx(0, 0, ww, wh, 0x1908, 0x1401, px.data());
+        std::string path = g_save_dir + "shot_" + std::to_string(g_frame) + ".bmp";
+        save_bmp(path, ww, wh, px);
+        log_info("screenshot %s", path.c_str());
+    }
+    SDL_GL_SwapWindow(g_win);
+    // --promo: grab the composited window (title bar included) a few frames after the requested one
+    static std::vector<int> pending;
+    if (platform::promo()) {
+        if (std::find(g_shot_frames.begin(), g_shot_frames.end(), g_frame) != g_shot_frames.end()) pending.push_back(g_frame + 4);
+        for (size_t i = 0; i < pending.size(); i++)
+            if (pending[i] == g_frame) platform::capture_window(g_save_dir + "promo_" + std::to_string(g_frame - 4) + ".bmp");
+    }
+    p_glBindFramebuffer(0x8D40, real_fbo(g_game_fbo));
+#ifdef __ANDROID__
+    ov::p_colorMask(1, 1, 1, 1);
+    ov::restore();
+#else
+    if (sc) p_glEnable(0x0C11);
+#endif
+}
+void present::window_to_render(float wx, float wy, float* rx, float* ry) {
+    int ww, wh, lw, lh;
+    SDL_GetWindowSizeInPixels(g_win, &ww, &wh);
+    SDL_GetWindowSize(g_win, &lw, &lh);
+    float px = wx * ww / std::max(1, lw), py = wy * wh / std::max(1, lh);
+    int x, y, w, h;
+    letterbox(ww, wh, &x, &y, &w, &h);
+    *rx = (px - x) * g_rw / std::max(1, w);
+    *ry = (py - y) * g_rh / std::max(1, h);
+}
+static void game_bind_fbo(GLenum target, GLuint f) {
+    ensure_fbo();
+    g_game_fbo = f;
+    p_glBindFramebuffer(target, real_fbo(f));
+}
+static void after_make_current() { ensure_fbo(); p_glBindFramebuffer(0x8D40, real_fbo(g_game_fbo)); }
+static GLint map_fbo_query(GLint v) { return (GLuint)v == g_fbo ? 0 : v; }

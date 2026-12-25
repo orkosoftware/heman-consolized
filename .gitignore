@@ -1,0 +1,15 @@
+/external/
+/build*/
+/android/build-*/
+/android/out*/
+/android/local_paths.txt
+*.keystore
+/android/res/**/*.png
+/sdk/
+/gameroot/
+/game/
+/release/
+__pycache__/
+*.obb
+*.apk
+*.so

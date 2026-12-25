@@ -1,0 +1,27 @@
+# libmain.so for the Android app. Built by android/build_apk.py with the NDK.
+cmake_minimum_required(VERSION 3.20)
+project(heman_android VERSION 0.9.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(PORT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(EXT ${PORT}/external)
+set(DYN ${CMAKE_CURRENT_SOURCE_DIR}/build-dynarmic)
+file(GLOB ZLIB_SRC ${EXT}/zlib/*.c)
+list(FILTER ZLIB_SRC EXCLUDE REGEX "gz.*\\.c$")
+add_library(zlib_static STATIC ${ZLIB_SRC})
+target_include_directories(zlib_static PUBLIC ${EXT}/zlib)
+file(GLOB SRC ${PORT}/src/*.cpp)
+add_library(main SHARED ${SRC})
+configure_file(${PORT}/src/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h @ONLY)
+target_include_directories(main PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${EXT}/stb ${EXT}/SDL/include ${EXT}/boost_1_86_0
+    ${EXT}/dynarmic/src ${EXT}/dynarmic/externals/mcl/include ${EXT}/dynarmic/externals/fmt/include)
+option(HEMAN_RELEASE "build for a public release" OFF)
+if(HEMAN_RELEASE)
+    target_compile_definitions(main PRIVATE HEMAN_RELEASE)
+    target_compile_options(main PRIVATE -ffile-prefix-map=${PORT}=heman)
+endif()
+# the code was written on x86, where char is signed
+target_compile_options(main PRIVATE -fsigned-char -Wno-deprecated-declarations -fno-char8_t)
+target_link_options(main PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined)
+target_link_libraries(main PRIVATE ${DYN}/src/dynarmic/libdynarmic.a ${DYN}/externals/mcl/src/libmcl.a ${DYN}/externals/fmt/libfmt.a
+    zlib_static ${CMAKE_CURRENT_SOURCE_DIR}/build-sdl/libSDL3.so mediandk android log)
