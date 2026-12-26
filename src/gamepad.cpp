@@ -34,6 +34,8 @@ namespace menu { u32 title_music_label(); }
 namespace gamepad {
 enum { glyphs_A, glyphs_B, glyphs_X, glyphs_Y, glyphs_START, glyphs_LB, glyphs_RB, glyphs_LT, glyphs_RT, glyphs_SELECT };  // order of glyphs.h
 std::vector<Tap> g_taps;
+std::vector<Touch> g_touches;
+static std::atomic<int> g_finger_downs{0};  // new touches so far (chain scene in 1-1)
 
 // ------------------------------------------------------------- host-side input state (main thread)
 struct Pad {
@@ -70,6 +72,7 @@ static void hook_thumb(u32 fn, HleFn h, const char* name) {
     mem::w16(a, 0xF8DF);
     mem::w16(a + 2, (u16)(0xF000 | imm));
     mem::w32(lit, thunk);
+    mem::code_changed(a, 12);
 }
 
 // Like hook_thumb, but returns a callable copy of the original: the first 8 bytes (which must not be
@@ -81,6 +84,7 @@ static u32 hook_thumb_keep(u32 fn, HleFn h, const char* name) {
     mem::w16(stub + 8, 0xF8DF);   // ldr.w pc, [pc, #0]  (pc = stub+12, aligned)
     mem::w16(stub + 10, 0xF000);
     mem::w32(stub + 12, (a + 8) | 1);
+    mem::code_changed(stub, 16);
     hook_thumb(fn, h, name);
     return stub | 1;
 }
@@ -101,6 +105,7 @@ static u32 hook_thumb_keep_lit(u32 fn, HleFn h, const char* name) {
     mem::w16(stub + 14, 0xF008);
     mem::w32(stub + 20, mem::r32(lit_addr));
     mem::w32(stub + 24, (a + 8) | 1);
+    mem::code_changed(stub, 28);
     hook_thumb(fn, h, name);
     return stub | 1;
 }
@@ -243,8 +248,14 @@ static void hook_visible_jump(Ctx& c) {
     u32 gid = game_input_data();
     c.ret((!g_input_blocked && jump_buffered()) || slot_phase(gid, 2) == 1 ? 1 : 0);
 }
-// multitouch "hang" tutorial (level 1-1): hold both screen halves -> hold any action button
-static const float HANG_SENTINEL = -31337.0f;
+// The chained-He-Man scene (1-1). The original wants both screen halves held at the same moment; the port counts
+// presses instead (any action button or direction, or a tap): each is one pull, left and right in turn, and the fourth
+// breaks the chains. A pull asks the scene for its own next state (CMultitouchHangTutorialState*), the same call it
+// makes itself once it sees the thumbs, so it depends on no timing, frame rate or touch position.
+constexpr int HANG_PULLS = 4;
+constexpr s64 HANG_GAP_NS = 200'000'000;  // one pull is seen before the next starts; quicker presses wait their turn
+static u32 s_hang_next, s_hang_inactive, s_hang_left, s_hang_right, s_hang_active;
+static std::atomic<int> g_hang_presses{0};
 static std::atomic<u32> g_hang_tick{0xFFFF0000u};  // (far in the past: no hang tutorial seen yet)
 static std::atomic<u32> g_tick{0};
 static std::atomic<u32> g_frames{0};
@@ -260,20 +271,31 @@ static void hook_tip_show(Ctx& c) {
     if (g_verbose) log_info("[tip] phone picture tip skipped");
     c.ret(0);
 }
-static void hook_hang_get_input_enabled(Ctx& c) {
-    if (g_verbose && g_tick - g_hang_tick > 60) log_info("[hang] tutorial taking input (enabled %d)", mem::r8(c.r(0) + 0x4c));
+static void hook_hang_get_input_enabled(Ctx& c) {  // asked by the scene's waiting, left and right states, every tick
+    static int done = 0, taken = 0;
+    static s64 seen_ns = 0, pull_ns = 0;
+    u32 self = c.r(0);
+    bool enabled = mem::r8(self + 0x4c);
+    s64 now = platform::now_ns();
+    if (now - seen_ns > 3'000'000'000ll) {  // the scene has just begun
+        if (g_verbose) log_info("[hang] tutorial taking input (enabled %d)", enabled);
+        done = 0; pull_ns = 0; taken = g_hang_presses;
+    }
+    seen_ns = now;
     g_hang_tick = g_tick.load();
-    c.ret(mem::r8(c.r(0) + 0x4c));
-}
-static void hook_hang_is_in_region(Ctx& c) {
-    // (this, side, Point2{x,y} by value)
-    u32 self = c.r(0), side = c.r(1);
-    float x = c.farg(2);
-    if (x == HANG_SENTINEL) { c.ret(1); return; }
-    u32 rend = mem::r32(self + 0x44);
-    u32 region = rend + (side == 1 ? 0x58 : 0x48);
-    float left = mem::rf(region), w = mem::rf(region + 8);
-    c.ret(left <= x && x <= left + w ? 1 : 0);
+    if (enabled && pull_ns > 0 && now - pull_ns >= HANG_GAP_NS / 2) {  // let go again
+        cpu::call(s_hang_next, {self, mem::r32(s_hang_inactive)});
+        pull_ns = -pull_ns;
+    } else if (enabled && taken != g_hang_presses && now - std::abs(pull_ns) >= HANG_GAP_NS) {
+        taken++;
+        done++;
+        pull_ns = now;
+        bool free = done >= HANG_PULLS;
+        if (g_verbose) log_info("[hang] f%u pull %d of %d", g_frames.load(), done, HANG_PULLS);
+        cpu::call(s_hang_next, {self, mem::r32(free ? s_hang_active : done % 2 ? s_hang_left : s_hang_right)});
+        if (free) { done = 0; pull_ns = 0; taken = g_hang_presses; }
+    }
+    c.ret(0);  // the scene's own two-thumb check has nothing left to do
 }
 static int g_last_dir = 1;  // fallback facing proxy
 
@@ -353,7 +375,7 @@ static void apply(u32 gid) {
     float mx = p.lx;
     if (p.dl) mx = -1; else if (p.dr) mx = 1;
     bool moving = std::fabs(mx) > 0.35f;
-    bool hang = g_tick - g_hang_tick < 3;
+    bool hang = g_tick - g_hang_tick < 12;
     // Respect the game's own input lock (cutscenes, scripted walks): its touch widgets do the same.
     {
         u32 gs = cpu::call(s_gs_get, {});
@@ -374,31 +396,19 @@ static void apply(u32 gid) {
         }
     }
     if (hang) {
-        // Chained up: pulling one side rattles the chains, pulling both at once breaks them. Each press of an action
-        // button (or direction) is one pull, left and right in turn; the fourth pulls both sides.
-        constexpr int PULLS = 4;
-        constexpr u32 PULL_TICKS = 10, GAP_TICKS = 6;  // the tutorial needs to see a hold, then both sides let go
-        static u32 seen = 0, pull_start = 0;
-        static int done = 0, waiting = 0;
-        static bool held = false;
-        u32 now = g_tick;
-        if (now - seen > 300) { done = waiting = 0; pull_start = now - PULL_TICKS - GAP_TICKS; held = false; }
-        seen = now;
-        bool press = p.jump || p.attack || p.special_fwd || p.special_back || moving || p.du || p.dd;
-        if (press && !held && done + waiting < PULLS) waiting++;  // quick taps queue up, none are lost
-        held = press;
-        if (waiting && now - pull_start >= PULL_TICKS + GAP_TICKS) {
-            waiting--;
-            done = std::min(done + 1, PULLS);
-            pull_start = now;
-            if (g_verbose) log_info("[hang] f%u pull %d of %d", g_frames.load(), done, PULLS);
-        }
-        bool pulling = done > 0 && now - pull_start < PULL_TICKS, both = done >= PULLS;
-        bool left = pulling && (both || done % 2 == 1), rightside = pulling && (both || done % 2 == 0);
-        b_move.drive(gid, left);
-        b_attack4.drive(gid + 4 * SLOT, rightside);
-        if (left) mem::wf(gid + 8, HANG_SENTINEL);
-        if (rightside) mem::wf(gid + 4 * SLOT + 8, HANG_SENTINEL);
+        // Chained up: every new press is a pull (see hook_hang_get_input_enabled). Each control counts by itself, so a
+        // drifting stick or a held trigger cannot swallow the others.
+        static u32 was = ~0u;
+        static int downs = 0;
+        static u32 seen = 0;
+        u32 is = p.jump | p.attack << 1 | p.special_fwd << 2 | p.special_back << 3 | p.smash << 4 | p.dl << 5 | p.dr << 6 | p.du << 7 | p.dd << 8
+               | (std::fabs(p.lx) > 0.6f) << 9;
+        if (g_tick - seen > 60) { was = is; downs = g_finger_downs; }
+        seen = g_tick;
+        for (u32 n = is & ~was; n; n &= n - 1) g_hang_presses++;
+        was = is;
+        for (int d = g_finger_downs; downs < d; downs++) g_hang_presses++;
+        b_move.prev = b_jump.prev = b_attack3.prev = b_attack4.prev = false;
         g_prev = p;
         return;
     }
@@ -632,6 +642,15 @@ static void hook_store_refresh(Ctx& c) {
 }
 // The world map's one-time "HOLD DEVICE LIKE THIS" dialog (how to hold a phone) is never shown.
 static void hook_wm_show_help(Ctx& c) { if (g_verbose) log_info("[help] map help dialog skipped"); c.ret(0); }
+// The level-select tiles enlarge the font for their "1-1" labels and leave it like that. Wrapped text is then drawn with
+// letters too big for its word positions, so the intro comic's words ran together ("SKELETORHAS"). Put the size back.
+static u32 s_tile_text_orig, s_font_scale;
+static void hook_tile_text(Ctx& c) {  // MSCGroupIconReelCellEntry::drawText(Font*, const wchar_t*, float, float, float)
+    u32 font = c.r(1);
+    cpu::call(s_tile_text_orig, {c.r(0), font, c.r(2), c.r(3), c.arg(4), c.arg(5)});
+    cpu::call(s_font_scale, {font, 0x3F800000, 0x3F800000});
+    c.ret(0);
+}
 // debugging (HEMAN_STATELOG): log every player state request and whether the game took it
 static u32 s_set_next_orig;
 static void hook_set_next(Ctx& c) {
@@ -1397,6 +1416,12 @@ void init() {
             audiofx::listenerf_orig = hook_thumb_keep(f, hook_al_listenerf, "hook:alListenerf");
         else log_info("[audio] alListenerf not as expected; no headroom");
     }
+    {
+        u32 f = need("_ZN25MSCGroupIconReelCellEntry8drawTextEPN4helo4FontEPKwfff"), fa = f & ~1u;
+        s_font_scale = need("_ZN4helo4Font8setScaleEff");
+        if (f && s_font_scale && mem::r16(fa) == 0xB5F0 && mem::r16(fa + 2) == 0xB083 && mem::r16(fa + 4) == 0x4607 && mem::r16(fa + 6) == 0x460C)
+            s_tile_text_orig = hook_thumb_keep(f, hook_tile_text, "hook:MSCGroupIconReelCellEntry::drawText");
+    }
     if (getenv("HEMAN_STATELOG")) {
         u32 f = need("_ZN16CPlayerCharacter18setNextPlayerStateEih"), fa = f & ~1u;
         if (f && mem::r16(fa) == 0xE92D && mem::r16(fa + 4) == 0x4604 && mem::r16(fa + 6) == 0xB086)
@@ -1438,8 +1463,13 @@ void init() {
     s_orko_dragged = need("_ZN23GameOverTransition_Orko22OnDragged_SwipeControlEPKN4helo6Point2E");
     s_orko_released = need("_ZN23GameOverTransition_Orko23OnReleased_SwipeControlEPKN4helo6Point2E");
     s_rend_alpha = need("_ZN4helo6widget16WidgetRenderable8getAlphaEv");
-    if (u32 f = need("_ZN23CMultitouchHangTutorial15getInputEnabledEv")) hook_thumb(f, hook_hang_get_input_enabled, "hook:HangTutorial::getInputEnabled");
-    if (u32 f = need("_ZN23CMultitouchHangTutorial10isInRegionENS_15TouchRegionSideEN4helo6Point2E")) hook_thumb(f, hook_hang_is_in_region, "hook:HangTutorial::isInRegion");
+    s_hang_next = need("_ZN4helo14StateComponent12setNextStateEi");
+    s_hang_inactive = need("_ZN28MultitouchHangTutorialStates8INACTIVEE");
+    s_hang_left = need("_ZN28MultitouchHangTutorialStates10LEFTACTIVEE");
+    s_hang_right = need("_ZN28MultitouchHangTutorialStates11RIGHTACTIVEE");
+    s_hang_active = need("_ZN28MultitouchHangTutorialStates6ACTIVEE");
+    if (s_hang_next && s_hang_inactive && s_hang_left && s_hang_right && s_hang_active)
+        if (u32 f = need("_ZN23CMultitouchHangTutorial15getInputEnabledEv")) hook_thumb(f, hook_hang_get_input_enabled, "hook:HangTutorial::getInputEnabled");
     menu::init();
 }
 
@@ -1627,6 +1657,34 @@ static void touch(int action, float nx, float ny) {
     e.time_ns = platform::now_ns();
     input::push(e);
 }
+void on_finger(long long id, int action, float x, float y) {
+    struct Finger { long long id; int slot; float x, y; };
+    static std::vector<Finger> fingers;
+    int i = 0, n = (int)fingers.size();
+    while (i < n && fingers[i].id != id) i++;
+    if (action == 0) {
+        int w, h;
+        platform::get_render_size(&w, &h);
+        if (controls::on_tap(x / w, y / h)) return;
+        if (i < n || n == 4) return;
+        int slot = 0;
+        while (std::any_of(fingers.begin(), fingers.end(), [&](const Finger& f) { return f.slot == slot; })) slot++;
+        fingers.push_back({id, slot, x, y});
+        g_finger_downs++;
+    } else {
+        if (i == n) return;
+        fingers[i].x = x; fingers[i].y = y;
+    }
+    // Android's motion events: 0/1 first finger down / last finger up, 5/6 another one (its index in bits 8-15), 2 move
+    InputEvent e{};
+    e.type = 2;
+    e.pointer_count = (int)fingers.size();
+    e.action = action == 2 ? 2 : e.pointer_count == 1 ? action : (5 + action) | i << 8;
+    for (int k = 0; k < e.pointer_count; k++) { e.ids[k] = fingers[k].slot; e.xs[k] = fingers[k].x; e.ys[k] = fingers[k].y; }
+    e.time_ns = platform::now_ns();
+    input::push(e);
+    if (action == 1) fingers.erase(fingers.begin() + i);
+}
 std::vector<ScriptKey> g_script_keys;
 std::vector<FakePad> g_fake_pads;
 static SDL_Joystick* g_fake = nullptr;
@@ -1750,6 +1808,11 @@ void on_frame() {
     for (auto& t : g_taps) {
         if (t.frame == g_frame) touch(0, t.x, t.y);
         if (t.frame + 4 == g_frame) touch(1, t.x, t.y);
+    }
+    for (auto& t : g_touches) if (t.frame == g_frame) {
+        int w, h;
+        platform::get_render_size(&w, &h);
+        on_finger(t.id, t.action, t.x * w, t.y * h);
     }
     for (auto& k : g_script_keys) {
         if (k.scancode >= 1000) {

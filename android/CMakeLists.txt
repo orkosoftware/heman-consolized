@@ -1,6 +1,6 @@
 # libmain.so for the Android app. Built by android/build_apk.py with the NDK.
 cmake_minimum_required(VERSION 3.20)
-project(heman_android VERSION 0.9.1 LANGUAGES C CXX)
+project(heman_android VERSION 0.9.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(PORT ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -23,5 +23,9 @@ endif()
 # the code was written on x86, where char is signed
 target_compile_options(main PRIVATE -fsigned-char -Wno-deprecated-declarations -fno-char8_t)
 target_link_options(main PRIVATE -Wl,-z,max-page-size=16384 -Wl,--no-undefined)
-target_link_libraries(main PRIVATE ${DYN}/src/dynarmic/libdynarmic.a ${DYN}/externals/mcl/src/libmcl.a ${DYN}/externals/fmt/libfmt.a
-    zlib_static ${CMAKE_CURRENT_SOURCE_DIR}/build-sdl/libSDL3.so mediandk android log)
+if(ANDROID_ABI STREQUAL "armeabi-v7a")  # runs the game's own 32-bit code directly, without the translator
+    target_link_libraries(main PRIVATE zlib_static ${CMAKE_CURRENT_SOURCE_DIR}/build-sdl-arm32/libSDL3.so mediandk android log)
+else()
+    target_link_libraries(main PRIVATE ${DYN}/src/dynarmic/libdynarmic.a ${DYN}/externals/mcl/src/libmcl.a ${DYN}/externals/fmt/libfmt.a
+        zlib_static ${CMAKE_CURRENT_SOURCE_DIR}/build-sdl/libSDL3.so mediandk android log)
+endif()

@@ -41,6 +41,13 @@ extern bool g_verbose;
 namespace mem {
 extern u8* base;
 
+#ifdef __arm__
+// the game runs directly, so its addresses are ordinary ones, chosen by the system in init()
+extern u32 STATIC_BASE, THUNK_BASE, ELF_BASE, HEAP_BASE, HEAP_END;
+constexpr u32 STATIC_SIZE = 0x00400000;
+constexpr u32 THUNK_SIZE  = 0x00100000;
+constexpr u32 ELF_SIZE    = 0x02000000;
+#else
 constexpr u32 STATIC_BASE = 0x0E000000;  // runtime static data (thunks, tables)
 constexpr u32 STATIC_SIZE = 0x01000000;
 constexpr u32 THUNK_BASE  = 0x0F000000;  // svc thunks
@@ -48,10 +55,17 @@ constexpr u32 THUNK_SIZE  = 0x00100000;
 constexpr u32 ELF_BASE    = 0x10000000;
 constexpr u32 HEAP_BASE   = 0x20000000;
 constexpr u32 HEAP_END    = 0xF0000000;
+#endif
 
 bool init();
 void commit(u32 addr, u32 size);
 bool valid(u32 addr, u32 size);
+// call after writing instructions: a real CPU may still hold the old ones (the translator reads them only when first run)
+inline void code_changed([[maybe_unused]] u32 a, [[maybe_unused]] u32 size) {
+#ifdef __arm__
+    __builtin___clear_cache((char*)(uintptr_t)a, (char*)(uintptr_t)(a + size));
+#endif
+}
 
 inline void* ptr(u32 a) { return base + a; }
 template <typename T> inline T* p(u32 a) { return reinterpret_cast<T*>(base + a); }

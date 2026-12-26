@@ -13,7 +13,7 @@ struct Sym { u32 name, value, size; u8 info, other; u16 shndx; };
 struct Rel { u32 offset, info; };
 #pragma pack(pop)
 
-static u32 g_base = mem::ELF_BASE;
+static u32 g_base = 0;
 static u32 g_exidx = 0, g_exidx_size = 0;
 static u32 g_init_array = 0, g_init_count = 0;
 static std::unordered_map<std::string, u32> g_exports;
@@ -28,6 +28,7 @@ bool load(const std::string& path) {
     std::vector<u8> file((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     auto* eh = (Ehdr*)file.data();
     if (memcmp(eh->ident, "\x7f" "ELF", 4) != 0 || eh->machine != 40) fatal("not an ARM ELF");
+    g_base = mem::ELF_BASE;
     auto* ph = (Phdr*)(file.data() + eh->phoff);
     u32 max_end = 0;
     u32 dyn_vaddr = 0;
@@ -110,6 +111,7 @@ bool load(const std::string& path) {
     };
     apply(rel, relsz);
     apply(jmprel, pltrelsz);
+    mem::code_changed(g_base, max_end);
     log_info("loaded %s: %u symbols, %zu functions, image %08x-%08x", path.c_str(), nsyms, g_funcs.size(), g_base, g_base + max_end);
     return true;
 }

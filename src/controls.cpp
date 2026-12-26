@@ -20,6 +20,7 @@ s64 g_flash_at = 0;
 bool g_trig[2] = {false, false};  // LT, RT held (for press edges while waiting)
 int g_stick_dir = 0;              // -1 up, 1 down, 0 centred
 int g_swallow_button = -1, g_swallow_key = -1;  // the release of whatever closed the screen
+std::vector<HitRect> g_hits;
 std::atomic<int> g_gen{0};
 std::atomic<int> g_detected{bindings::XBOX};
 constexpr s64 WAIT_NS = 5'000'000'000;  // give up waiting for a button after 5 s
@@ -109,6 +110,7 @@ void open() {
     g_flash = -1;
     g_trig[0] = g_trig[1] = false;
     g_stick_dir = 0;
+    g_hits.clear();
     log_info("[controls] opened");
 }
 
@@ -201,6 +203,32 @@ bool on_key(int sc, bool down, bool repeat) {
         break;
     case SDL_SCANCODE_DELETE: if (!repeat) defaults_locked(); break;
     default: break;
+    }
+    return true;
+}
+
+void set_hits(std::vector<HitRect>&& h) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    g_hits = std::move(h);
+}
+
+bool on_tap(float x, float y) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    if (!g_open) return false;
+    if (g_waiting) { g_waiting = false; return true; }  // no button after all
+    if (g_hits.empty()) return true;                     // not drawn yet
+    int what = -1;                                       // outside the window: close it
+    for (auto& r : g_hits) if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) { what = r.what; break; }
+    switch (what) {
+    case HIT_PANEL: break;
+    case HIT_PREV: g_sel = TYPE_ROW; type_locked(-1); break;
+    case HIT_NEXT: g_sel = TYPE_ROW; type_locked(1); break;
+    case HIT_HE: tab_locked(-1); break;
+    case HIT_SHE: tab_locked(1); break;
+    case HIT_CHANGE: accept_locked(); break;
+    case HIT_DEFAULTS: defaults_locked(); break;
+    case HIT_DONE: case -1: close_locked(); break;
+    default: g_sel = what - HIT_ROW; accept_locked(); break;
     }
     return true;
 }

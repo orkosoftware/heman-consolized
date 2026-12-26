@@ -19,8 +19,8 @@ It was written with AI assistance (Claude).
 
 - One of these:
   - **Windows** 10 or 11, 64-bit, with OpenGL 2.1 or later (any graphics driver from the last ten years)
-  - **Android** 8 or later on a 64-bit ARM (arm64) device, with built-in controls or a connected controller.
-    There are no on-screen touch controls for playing.
+  - **Android** 8 or later on a 64-bit ARM (arm64) device. Built-in controls or a connected controller are recommended:
+    the original's taps and swipes work, but there are no on-screen buttons and the instructions show controller buttons.
 - Your own copy of the Android game, **version 1.0.3**, as two files:
   - the game's APK
   - its data file, whose name starts with `main.103` and ends with `.obb`
@@ -31,7 +31,12 @@ It was written with AI assistance (Claude).
 
 ### Getting the two files from an Android device
 
-If the game is still installed on a phone or handheld, connect it with USB debugging on and use `adb`
+If the game is still installed on a phone or handheld (Android 8 or later, arm64), the easy way is this project's own Android
+app. Install it there, open it, and tap **Save files for Windows** once both files are ticked. That puts them in
+`Download/He-Man for Windows`. Copy the folder to your PC (with a USB cable, set the device to **File transfer**), then
+choose the APK in the Windows setup, which finds the data beside it.
+
+Or connect the device with USB debugging on and use `adb`
 (if yours is the other edition, write `rowgplay` instead of `ajagplay`):
 
 ```
@@ -40,7 +45,8 @@ adb pull <the path it printed, ending in base.apk> heman.apk
 adb pull /sdcard/Android/obb/com.chillingo.heman.android.ajagplay/main.103.com.chillingo.heman.android.ajagplay.obb
 ```
 
-For Windows, keep both files in one folder on the PC. For Android, copy both to the device you will play on, for
+For Windows, keep both files in one folder on the PC. For Android, if the original game is still installed on the device you
+will play on, you may not need them at all: setup looks there first. Otherwise copy both to the device you will play on, for
 example into its Download folder.
 
 ## Install on Windows
@@ -60,13 +66,16 @@ After that, `heman-consolized.exe` starts the game straight away, and you can de
 1. Download the `.apk` from the [Releases](../../releases/latest) page on the device and open it. Android asks you to
    allow installing from your browser or file manager the first time.
    Samsung's Auto Blocker setting, if it is on, stops every app from outside the app stores.
-2. Open **He-Man Consolized**. The first time, a setup screen opens. Choose your game APK (don't install that one, just
+2. Open **He-Man Consolized**. The first time, a setup screen opens. If the original game (version 1.0.3) is installed on the
+   device, setup uses its files; if it asks for the game data, tap **Choose...** and pick the `main.103` file it shows.
+   Otherwise choose your game APK (don't install that one, just
    pick it) and your game data (the `.obb`). Setup checks both and says what's wrong if one can't be used. You can also
    choose a song of your own for the title screen.
 3. Choose **Install and play**. The game's files are copied into the app and the game starts. After that you can delete
-   your copies of the APK and OBB from the device.
+   your copies of the APK and OBB from the device, or uninstall the original game.
 
 To open the setup screen again, for example to change the song, hold your finger on the app's icon and choose **Game files**.
+**Save files for Windows** is there too, as long as the original game is installed.
 
 The app doesn't replace the original game if you still have that installed; the two sit side by side. New versions install
 over the old one and keep your progress. **Uninstalling the app deletes your saved games.**
@@ -102,7 +111,7 @@ song of your own, such as the cartoon theme. Add it during setup, or on Windows 
 **Changing the buttons:** on the title screen open Options (the gear), then CONTROLS. Pick a move with the
 d-pad, press A, then press the button you want; X puts the defaults back and B saves and closes. If the button
 already had a move, the two swap. The HUD badges and the button pictures in the Store and tutorials change at once.
-Menus always use A and B. (On Windows the same table is in `settings.ini` as `bind_` lines.) On Windows, F11 or Alt+Enter switches fullscreen.
+Menus always use A and B. On Android the page also works by touch. (On Windows the same table is in `settings.ini` as `bind_` lines.) On Windows, F11 or Alt+Enter switches fullscreen.
 
 - Button prompts show the buttons of the controller you are using (Xbox, PlayStation or Switch) and change when you
   pick up another one. The moves above use Xbox names and stay in the same place on every pad. Menus use Cross and

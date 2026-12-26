@@ -13,6 +13,10 @@ void poll_host();                                   // main thread, after event 
 void on_frame();                                    // game thread, once per frame (before swap)
 struct Tap { int frame; float x, y; };
 extern std::vector<Tap> g_taps;
+struct Touch { int frame, id, action; float x, y; };  // dev: one finger of several (action 0 down, 1 up, 2 move)
+extern std::vector<Touch> g_touches;
+// A finger on the touch screen, in render pixels. Every finger reaches the game: it needs two at once in places.
+void on_finger(long long id, int action, float x, float y);
 struct ScriptKey { int frame, scancode, hold; };
 extern std::vector<ScriptKey> g_script_keys;
 struct FakePad { int frame; std::string kind; };

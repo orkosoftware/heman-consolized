@@ -2,6 +2,7 @@
 // game's Options screen (its old touch "GAMEPAD" button, and HELP). Drawn by present (hle_gl.cpp) over the game.
 #pragma once
 #include "bindings.h"
+#include <vector>
 
 union SDL_Event;
 
@@ -21,6 +22,11 @@ void open();                               // any thread
 bool is_open();
 bool on_sdl_event(const SDL_Event& ev);    // main thread; true when the screen used the event
 bool on_key(int scancode, bool down, bool repeat);
+// Touch and mouse. The drawing code says where things are (0..1 across the picture), so taps always match what is shown.
+enum Hit { HIT_ROW = 0, HIT_PREV = 100, HIT_NEXT, HIT_HE, HIT_SHE, HIT_CHANGE, HIT_DEFAULTS, HIT_DONE, HIT_PANEL };
+struct HitRect { int what; float x0, y0, x1, y1; };
+void set_hits(std::vector<HitRect>&& h);   // render thread; the first match wins
+bool on_tap(float x, float y);             // any thread; true when the screen is open (it takes every tap)
 View view();                               // render thread
 int generation();                          // goes up each time the button table or the controller type changes
 void set_detected(bindings::Style s);      // main thread: the controller now in use

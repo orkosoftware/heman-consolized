@@ -226,7 +226,8 @@ void after_frame() {
     static s64 next = 0;
     s64 now = (s64)SDL_GetTicksNS();
     if (!next || now - next > 100000000) next = now;
-    next += 16666667;
+    static const s64 step = 1000000000ll / std::max(1, getenv("HEMAN_TEST_FPS") ? atoi(getenv("HEMAN_TEST_FPS")) : 60);
+    next += step;
     if (next > now) SDL_DelayNS((Uint64)(next - now));
 }
 
@@ -238,31 +239,67 @@ static void null_drain() {
     g_null_t = now;
 }
 static FILE* g_wav = nullptr;  // headless tests: HEMAN_WAV=<file> records the mixed output (raw PCM)
+static std::mutex g_audio_mtx;
+static SDL_AudioSpec g_audio_spec{};
+static bool g_audio_paused = false;
+static bool open_stream() {
+    g_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &g_audio_spec, nullptr, nullptr);
+    if (!g_audio) { log_info("audio open failed: %s", SDL_GetError()); return false; }
+    SDL_SetAudioStreamGain(g_audio, settings::get().volume);
+    if (!g_audio_paused) SDL_ResumeAudioStreamDevice(g_audio);
+    return true;
+}
 bool audio_open(int rate, int channels, int bits) {
     if (g_headless) {
         g_null_bytes_per_sec = (s64)rate * channels * (bits / 8);
         if (const char* w = getenv("HEMAN_WAV"); w && !g_wav) { g_wav = fopen(w, "wb"); log_info("audio dump: %d Hz, %d ch, %d bit", rate, channels, bits); }
         return true;
     }
+    std::lock_guard<std::mutex> lk(g_audio_mtx);
     if (g_audio) return true;
-    SDL_AudioSpec spec{bits == 8 ? SDL_AUDIO_U8 : SDL_AUDIO_S16LE, channels, rate};
-    g_audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-    if (!g_audio) { log_info("audio open failed: %s", SDL_GetError()); return false; }
-    SDL_SetAudioStreamGain(g_audio, settings::get().volume);
-    SDL_ResumeAudioStreamDevice(g_audio);
-    return true;
+    g_audio_spec = {bits == 8 ? SDL_AUDIO_U8 : SDL_AUDIO_S16LE, channels, rate};
+    return open_stream();
 }
 int audio_queued_bytes() {
     if (g_headless) { std::lock_guard<std::mutex> lk(g_null_mtx); null_drain(); return (int)g_null_queued; }
+    std::lock_guard<std::mutex> lk(g_audio_mtx);
     return g_audio ? SDL_GetAudioStreamQueued(g_audio) : 0;
 }
 void audio_put(const void* data, int len) {
     if (g_headless) { std::lock_guard<std::mutex> lk(g_null_mtx); null_drain(); g_null_queued += len; if (g_wav) fwrite(data, 1, len, g_wav); return; }
+    std::lock_guard<std::mutex> lk(g_audio_mtx);
     if (g_audio) SDL_PutAudioStreamData(g_audio, data, len);
 }
 void audio_pause(bool p) {
+    std::lock_guard<std::mutex> lk(g_audio_mtx);
+    g_audio_paused = p;
     if (!g_audio) return;
     if (p) SDL_PauseAudioStreamDevice(g_audio); else SDL_ResumeAudioStreamDevice(g_audio);
+}
+// Android can drop a game's sound output while it is in the background, and then refuse to start it again without
+// saying so: the game stays silent. A new output always works.
+void audio_reopen(const char* why) {
+    std::lock_guard<std::mutex> lk(g_audio_mtx);
+    if (g_headless || !g_audio_spec.freq) return;
+    if (g_audio) SDL_DestroyAudioStream(g_audio);  // closes its device too
+    g_audio = nullptr;
+    log_info("sound output reopened (%s): %s", why, open_stream() ? "ok" : "failed");
+}
+// Called all the time from the main loop: sound that waits for two seconds without being played means a dead output.
+void audio_watch() {
+    static s64 since = 0;
+    static int last = -1;
+    s64 now = now_ns();
+    int q;
+    {
+        std::lock_guard<std::mutex> lk(g_audio_mtx);
+        if (g_headless || !g_audio_spec.freq || g_audio_paused) { since = now; return; }
+        q = g_audio ? SDL_GetAudioStreamQueued(g_audio) : -2;
+    }
+    if (!since || q == 0 || (q != last && q != -2)) { last = q; since = now; return; }
+    if (now - since < 2000000000ll) return;
+    since = now;
+    audio_reopen("it had stopped");
 }
 }  // namespace platform
 
@@ -319,6 +356,10 @@ static bool find_dirs(int argc, char** argv, std::string& lib) {
         if (!strcmp(argv[i], "--tap") && i + 1 < argc) {
             int f; float x, y;
             if (sscanf(argv[++i], "%d:%f:%f", &f, &x, &y) == 3) gamepad::g_taps.push_back({f, x, y});
+        }
+        if (!strcmp(argv[i], "--touch") && i + 1 < argc) {  // frame:finger:action:x:y
+            gamepad::Touch t;
+            if (sscanf(argv[++i], "%d:%d:%d:%f:%f", &t.frame, &t.id, &t.action, &t.x, &t.y) == 5) gamepad::g_touches.push_back(t);
         }
         if (!strcmp(argv[i], "--key") && i + 1 < argc) {
             int f, sc, h;
@@ -404,6 +445,7 @@ static bool SDLCALL app_event(void*, SDL_Event* e) {
         platform::gl_hold(false);
         activity::on_resume();
         activity::on_focus(true);
+        platform::audio_reopen("back from the background");
         platform::audio_pause(false);
     }
     return true;
@@ -445,6 +487,7 @@ int main(int argc, char** argv) {
     }
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");  // fingers are handled as fingers, all of them
     char* pref = nullptr;
     g_save_dir = exe_dir() + "save/";
     { std::error_code ec; fs::create_directories(g_save_dir, ec); }
@@ -543,6 +586,7 @@ int main(int argc, char** argv) {
         SDL_Event ev;
 #ifdef __ANDROID__
         // SDL's own wait keeps a whole core busy here
+        platform::audio_watch();
         if (!SDL_PollEvent(&ev)) { gamepad::poll_host(); SDL_Delay(3); continue; }
 #else
         if (!SDL_WaitEventTimeout(&ev, 8)) { gamepad::poll_host(); continue; }
@@ -552,10 +596,11 @@ int main(int argc, char** argv) {
             case SDL_EVENT_QUIT: g_quit = true; break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (g_promo) break;
-                if (ev.button.button == SDL_BUTTON_LEFT && !controls::is_open()) {
+                if (ev.button.button == SDL_BUTTON_LEFT) {
                     // the port's Quit button on the title screen: the same Back as the B button (the game asks to exit)
                     float rx, ry;
                     present::window_to_render(ev.button.x, ev.button.y, &rx, &ry);
+                    if (controls::on_tap(rx / g_render_w, ry / g_render_h)) break;
                     if (menu::quit_button_hit(rx / g_render_w * 1136.f, ry / g_render_h * 639.f)) { push_key(4, true); push_key(4, false); break; }
                     g_mouse_down = 1;
                     push_touch(0, ev.button.x, ev.button.y);
@@ -568,6 +613,21 @@ int main(int argc, char** argv) {
             case SDL_EVENT_MOUSE_MOTION:
                 if (g_mouse_down) push_touch(2, ev.motion.x, ev.motion.y);
                 break;
+#ifdef __ANDROID__
+            case SDL_EVENT_FINGER_DOWN:
+            case SDL_EVENT_FINGER_MOTION:
+            case SDL_EVENT_FINGER_UP:
+            case SDL_EVENT_FINGER_CANCELED: {
+                int w, h;
+                float rx, ry;
+                SDL_GetWindowSize(g_window, &w, &h);
+                present::window_to_render(ev.tfinger.x * w, ev.tfinger.y * h, &rx, &ry);
+                bool down = ev.type == SDL_EVENT_FINGER_DOWN;
+                if (down && !controls::is_open() && menu::quit_button_hit(rx / g_render_w * 1136.f, ry / g_render_h * 639.f)) { push_key(4, true); push_key(4, false); break; }
+                gamepad::on_finger((long long)ev.tfinger.fingerID, down ? 0 : ev.type == SDL_EVENT_FINGER_MOTION ? 2 : 1, rx, ry);
+                break;
+            }
+#endif
             case SDL_EVENT_KEY_DOWN:
                 if (g_promo) break;
                 if (ev.key.key == SDLK_F11 || (ev.key.key == SDLK_RETURN && (ev.key.mod & SDL_KMOD_ALT))) {
@@ -577,7 +637,11 @@ int main(int argc, char** argv) {
                     break;
                 }
 #ifdef __ANDROID__
-                if (ev.key.scancode == SDL_SCANCODE_AC_BACK) { if (!ev.key.repeat && !controls::is_open()) push_key(4, true); break; }
+                if (ev.key.scancode == SDL_SCANCODE_AC_BACK) {
+                    // on the Controls screen Back works like Esc; its release must not reach the game either
+                    if (!controls::on_key(SDL_SCANCODE_ESCAPE, true, ev.key.repeat) && !ev.key.repeat) push_key(4, true);
+                    break;
+                }
 #endif
                 if (controls::on_key(ev.key.scancode, true, ev.key.repeat)) break;
                 gamepad::on_key(ev.key.scancode, true, ev.key.repeat);
@@ -585,7 +649,7 @@ int main(int argc, char** argv) {
             case SDL_EVENT_KEY_UP:
                 if (g_promo) break;
 #ifdef __ANDROID__
-                if (ev.key.scancode == SDL_SCANCODE_AC_BACK) { push_key(4, false); break; }
+                if (ev.key.scancode == SDL_SCANCODE_AC_BACK) { if (!controls::on_key(SDL_SCANCODE_ESCAPE, false, false)) push_key(4, false); break; }
 #endif
                 if (controls::on_key(ev.key.scancode, false, false)) break;
                 gamepad::on_key(ev.key.scancode, false, false);

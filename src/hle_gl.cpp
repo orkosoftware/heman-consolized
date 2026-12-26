@@ -615,6 +615,8 @@ static void draw_controls(const controls::View& cv, float bx, float by, float sx
     rect(0, 0, ow, oh, 0, 0, 0, 0.62f);
     const float PW = 700, PH = 610;
     float px0 = (ow - PW) / 2, py0 = (oh - PH) / 2, px1 = px0 + PW, py1 = py0 + PH;
+    std::vector<controls::HitRect> hits;
+    auto hit = [&](int what, float x0, float y0, float x1, float y1) { hits.push_back({what, x0 / ow, y0 / oh, x1 / ow, y1 / oh}); };
     rect(px0, py0, px1, py1, 0.04f, 0.13f, 0.24f, 0.96f);
     frame(px0, py0, px1, py1, 4, 1.0f, 0.84f, 0.25f, 1);
     text(ui_text::TITLE, ow / 2, py0 + 40, 50, 1, 1.0f, 0.84f, 0.25f, 1);
@@ -624,6 +626,7 @@ static void draw_controls(const controls::View& cv, float bx, float by, float sx
         for (int t = 0; t < 2; t++) {
             float tx0 = ow / 2 + (t == 0 ? -TW - 6 : 6), tx1 = tx0 + TW;
             bool on = cv.tab == t;
+            hit(t ? controls::HIT_SHE : controls::HIT_HE, t ? ow / 2 : tx0 - 90, ty - TH / 2 - 6, t ? tx1 + 90 : ow / 2, ty + TH / 2 + 6);  // with its LB / RB
             float r = t ? 1.0f : 1.0f, g = t ? 0.55f : 0.84f, b = t ? 0.82f : 0.25f;  // He-Man gold, She-Ra pink
             if (on) { rect(tx0, ty - TH / 2, tx1, ty + TH / 2, r, g, b, 0.22f); frame(tx0, ty - TH / 2, tx1, ty + TH / 2, 3, r, g, b, 1); }
             else frame(tx0, ty - TH / 2, tx1, ty + TH / 2, 2, 0.6f, 0.65f, 0.75f, 0.5f);
@@ -650,6 +653,7 @@ static void draw_controls(const controls::View& cv, float bx, float by, float sx
     for (int a = 0; a < bindings::ACTION_COUNT; a++) {
         float y0 = RY + a * RH, y1 = y0 + RH - 5, ym = (y0 + y1) / 2;
         bool sel = a == cv.sel;
+        hit(controls::HIT_ROW + a, px0 + 20, y0, px1 - 20, y0 + RH);
         if (cv.flash == a || cv.flash == -2) rect(px0 + 20, y0, px1 - 20, y1, 1.0f, 0.84f, 0.25f, 0.4f * cv.flash_t);
         if (sel) {
             rect(px0 + 20, y0, px1 - 20, y1, 1.0f, 0.84f, 0.25f, 0.16f);
@@ -683,6 +687,8 @@ static void draw_controls(const controls::View& cv, float bx, float by, float sx
         vx -= text(ui_text::ARROW_R, vx, ym, 28, 2, 1.0f, 0.84f, 0.25f, a) + 12;
         vx -= text(value[cv.type ? 1 : 0][style], vx, ym, 26, 2, 1, 1, 1, 1) + 12;
         text(ui_text::ARROW_L, vx, ym, 28, 2, 1.0f, 0.84f, 0.25f, a);
+        hit(controls::HIT_PREV, vx - 50, y0, vx + 24, y0 + RH);
+        hit(controls::HIT_NEXT, px0 + 20, y0, px1 - 20, y0 + RH);
     }
     // footer: A change, X defaults, B done
     float fy = py0 + PH - 62, gs = 38;
@@ -692,10 +698,14 @@ static void draw_controls(const controls::View& cv, float bx, float by, float sx
     total -= 36;
     float x = ow / 2 - total / 2;
     for (auto& h : hints) {
+        float hx = x - 18;
         quad(round_tex[h.glyph], x, fy - gs / 2, x + gs, fy + gs / 2, 1, 1, 1, cv.waiting ? 0.35f : 1);
         x += gs + 8;
         x += text(h.word, x, fy, 26, 0, 1, 1, 1, cv.waiting ? 0.35f : 1) + 36;
+        hit(controls::HIT_CHANGE + int(&h - hints), hx, fy - 22, x - 18, fy + 28);
     }
+    hit(controls::HIT_PANEL, px0, py0, px1, py1);
+    controls::set_hits(std::move(hits));
     text(style == bindings::PLAYSTATION ? ui_text::NOTE_PS : ui_text::NOTE, ow / 2, py0 + PH - 22, 20, 1, 0.75f, 0.8f, 0.88f, 1);
 }
 

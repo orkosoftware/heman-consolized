@@ -1,6 +1,9 @@
 package com.orkosoftware.hemanconsolized;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -8,9 +11,13 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -23,17 +30,24 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 
-/** First start: the player picks their own APK, game data and (optionally) a title song. Later starts go straight to the game. */
+/** First start: the player picks their own APK, game data and (optionally) a title song. If the original game is installed,
+    its APK is used by itself and the data chooser opens at its folder. Later starts go straight to the game. */
 public class SetupActivity extends Activity {
     static final int APK = 0, OBB = 1, SONG = 2;
     static final String[] TITLES = {"Game APK", "Game data", "Title music (optional)"};
     static final String[] HINTS = {"He-Man 1.0.3 (.apk)", "The .obb file that goes with it", "Your own song for the title screen"};
+    static final String[] ORIGINALS = {"com.chillingo.heman.android.ajagplay", "com.chillingo.heman.android.rowgplay"};
     static final String[] SONG_TYPES = {"mp3", "m4a", "wav", "flac"};
     static final int GOOD = Color.rgb(120, 230, 150), BAD = Color.rgb(255, 128, 118), DIM = Color.rgb(168, 182, 212);
+
+    // where "Save files for Windows" puts them: in one folder, so Windows setup finds the data beside the APK
+    static final String SAVE_DIR = "He-Man for Windows";
+    static final String[] SAVE_NAMES = {"He-Man-1.0.3.apk", "main.103.com.chillingo.heman.android.ajagplay.obb"};
 
     static native String check(int kind, String path);  // "1" or "0", then the message
     static native String install(String apk, String obb, String dir);  // "" when it worked
@@ -45,8 +59,9 @@ public class SetupActivity extends Activity {
     final boolean[] ok = new boolean[3];
     TextView message;
     ProgressBar bar;
-    Button start;
+    Button start, save;
     boolean busy;
+    String original;  // the installed original game's package, once its APK has been checked
 
     File gameDir() { return new File(getFilesDir(), "game"); }
     File picked(int kind) { return new File(getCacheDir(), kind == APK ? "picked.apk" : "picked.obb"); }
@@ -76,6 +91,141 @@ public class SetupActivity extends Activity {
         if (song() != null) { ok[SONG] = true; say(SONG, true, "Ready"); }
         refresh();
         (installed() ? choose[SONG] : choose[APK]).requestFocus();
+        if (!installed()) useOriginal();
+    }
+
+    File originalObb(String p) {
+        return new File(Environment.getExternalStorageDirectory(), "Android/obb/" + p + "/main.103." + p + ".obb");
+    }
+
+    /** The installed original game (either edition, version 1.0.3), or null. */
+    android.content.pm.PackageInfo installedOriginal() {
+        for (String p : ORIGINALS) {
+            try {
+                android.content.pm.PackageInfo i = getPackageManager().getPackageInfo(p, 0);
+                if ("1.0.3".equals(i.versionName)) return i;
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) { /* not this edition */ }
+        }
+        return null;
+    }
+
+    /** The original's file, to save for Windows; null when it can't be read. */
+    File source(int kind) {
+        android.content.pm.PackageInfo i = installedOriginal();
+        if (i == null) return null;
+        original = i.packageName;
+        File f = kind == APK ? new File(i.applicationInfo.sourceDir) : originalObb(i.packageName);
+        if (f.canRead()) return f;
+        return kind == OBB && picked(OBB).isFile() ? picked(OBB) : null;  // guarded data that the player picked for us
+    }
+
+    void complain(String s) {
+        message.setText(s);
+        message.setTextColor(BAD);
+    }
+
+    void saveForWindows() {
+        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
+            return;
+        }
+        final File[] from = {source(APK), source(OBB)};
+        for (int k = APK; k <= OBB; k++) if (from[k] == null) {
+            complain(k == APK ? "Could not read the original game." : "Choose the game data first.");
+            choose[k].requestFocus();
+            return;
+        }
+        busy(true, "Saving the files for Windows...");
+        new Thread(() -> {
+            String r = null;
+            for (int k = APK; k <= OBB && r == null; k++) r = saveOne(from[k], SAVE_NAMES[k]);
+            final String err = r;
+            ui.post(() -> {
+                busy(false, "");
+                if (err != null) { complain(err.substring(1)); return; }
+                message.setText("Saved. Copy the folder Download/" + SAVE_DIR + " to your PC, then choose the APK in the Windows setup.");
+                message.setTextColor(GOOD);
+            });
+        }).start();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] got) {
+        if (code != 1 || got.length == 0) return;
+        if (got[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) saveForWindows();
+        else complain("Android needs your permission to save to the Download folder.");
+    }
+
+    /** Copies one file into the Download folder, in place of one saved earlier; null when it worked, else the message. */
+    String saveOne(File from, String name) {
+        final String bad = "0Could not save the files. Is there enough free space?";
+        if (Build.VERSION.SDK_INT < 29) {
+            File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), SAVE_DIR), to = new File(dir, name);
+            dir.mkdirs();
+            if (copy(() -> new FileInputStream(from), () -> new FileOutputStream(to), from.length()) != null) { to.delete(); return bad; }
+            android.media.MediaScannerConnection.scanFile(this, new String[] {to.getPath()}, null, null);
+            return null;
+        }
+        ContentResolver cr = getContentResolver();
+        Uri all = MediaStore.Downloads.EXTERNAL_CONTENT_URI, made = null;
+        String dir = Environment.DIRECTORY_DOWNLOADS + "/" + SAVE_DIR + "/";
+        try {
+            // only finds files this app saved itself
+            try (Cursor c = cr.query(all, new String[] {MediaStore.MediaColumns._ID}, MediaStore.MediaColumns.RELATIVE_PATH + "=? AND "
+                    + MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.OWNER_PACKAGE_NAME + "=?",
+                    new String[] {dir, name, getPackageName()}, null)) {
+                while (c != null && c.moveToNext()) cr.delete(ContentUris.withAppendedId(all, c.getLong(0)), null, null);
+            }
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, name.endsWith(".apk") ? "application/vnd.android.package-archive" : "application/octet-stream");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, dir);
+            v.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            final Uri u = made = cr.insert(all, v);
+            if (u != null && copy(() -> new FileInputStream(from), () -> cr.openOutputStream(u), from.length()) == null) {
+                v.clear();
+                v.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(u, v, null, null);
+                return null;
+            }
+        } catch (Exception e) { /* told below */ }
+        try { if (made != null) cr.delete(made, null, null); } catch (Exception e) { /* nothing left to tidy */ }
+        return bad;
+    }
+
+    /** Android lets any app read an installed app's APK, so that one needs no picking. */
+    void useOriginal() {
+        for (final String p : ORIGINALS) {
+            final File apk;
+            try {
+                apk = new File(getPackageManager().getApplicationInfo(p, 0).sourceDir);
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                continue;
+            }
+            busy(true, "Checking the He-Man game on this device...");
+            new Thread(() -> {
+                String r = copy(() -> new FileInputStream(apk), () -> new FileOutputStream(picked(APK)), apk.length());
+                if (r == null) r = check(APK, picked(APK).getPath());
+                final boolean good = r.startsWith("1");
+                if (!good) picked(APK).delete();  // another version, say: the player picks one as usual
+                final String m = r.substring(1);
+                ui.post(() -> {
+                    busy(false, "");
+                    if (!good) return;
+                    original = p;
+                    ok[APK] = true;
+                    say(APK, true, m + "  -  from the game on this device");
+                    refresh();
+                    choose[OBB].requestFocus();
+                    // Up to Android 10 the data may be readable too. Later versions want the player to pick it.
+                    final File obb = originalObb(p);
+                    if (obb.canRead()) take(OBB, "from the game on this device", obb.length(), () -> new FileInputStream(obb), "");
+                    else note[OBB].setText("Tap Choose, then the main.103 file");
+                });
+            }).start();
+            return;
+        }
     }
 
     void play() {
@@ -187,6 +337,10 @@ public class SetupActivity extends Activity {
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, -2, 1);
         sp.rightMargin = dp(16);
         foot.addView(status, sp);
+        save = button("Save files for Windows", v -> saveForWindows());
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(dp(196), dp(46));
+        wp.rightMargin = dp(12);
+        foot.addView(save, wp);
         start = button("Install and play", v -> go());
         foot.addView(start, new LinearLayout.LayoutParams(dp(180), dp(46)));
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(-1, -2);
@@ -225,12 +379,18 @@ public class SetupActivity extends Activity {
         start.setText(installed() && !fresh ? "Play" : "Install and play");
         start.setEnabled(!busy && ok[APK] && ok[OBB]);
         style(start, true);
+        save.setVisibility(installedOriginal() != null ? View.VISIBLE : View.GONE);
+        save.setEnabled(!busy);
+        style(save, false);
     }
 
     void pick(int kind) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType(kind == SONG ? "audio/*" : "*/*");
+        // straight to the original's data folder, which looks empty when browsed to from above
+        if (kind == OBB && original != null) i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:Android/obb/" + original));
         try {
             startActivityForResult(i, kind);
         } catch (android.content.ActivityNotFoundException e) {
@@ -262,24 +422,35 @@ public class SetupActivity extends Activity {
             refresh();
             return;
         }
-        final File to = kind == SONG ? new File(getFilesDir(), "picked." + ext) : picked(kind);
-        busy(true, "Checking " + name + "...");
-        final long size = sizeOf(uri);
-        new Thread(() -> {
-            String r;
-            long done = 0;
-            try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(to)) {
-                byte[] b = new byte[1 << 18];
-                for (int n; (n = in.read(b)) > 0; ) {
-                    out.write(b, 0, n);
-                    done += n;
-                    final int p = size > 0 ? (int) (1000 * done / size) : 0;
-                    ui.post(() -> bar.setProgress(p));
-                }
-                r = null;
-            } catch (Exception e) {
-                r = "0Could not read this file. Is there enough free space?";
+        take(kind, name, sizeOf(uri), () -> getContentResolver().openInputStream(uri), ext);
+    }
+
+    interface Source { InputStream open() throws Exception; }
+    interface Target { OutputStream open() throws Exception; }
+
+    /** Copies with the progress bar moving; null when it worked, else the message. */
+    String copy(Source from, Target to, long size) {
+        long done = 0;
+        try (InputStream in = from.open(); OutputStream out = to.open()) {
+            byte[] b = new byte[1 << 18];
+            for (int n; (n = in.read(b)) > 0; ) {
+                out.write(b, 0, n);
+                done += n;
+                final int p = size > 0 ? (int) (1000 * done / size) : 0;
+                ui.post(() -> bar.setProgress(p));
             }
+            return null;
+        } catch (Exception e) {
+            return "0Could not read this file. Is there enough free space?";
+        }
+    }
+
+    /** Copies a chosen file in and checks it. */
+    void take(final int kind, final String name, final long size, final Source from, final String ext) {
+        final File to = kind == SONG ? new File(getFilesDir(), "picked." + ext) : picked(kind);
+        busy(true, kind == OBB ? "Checking the game data..." : "Checking " + name + "...");
+        new Thread(() -> {
+            String r = copy(from, () -> new FileOutputStream(to), size);
             if (r == null) r = kind == SONG ? "1Ready" : check(kind, to.getPath());
             final boolean good = r.startsWith("1");
             if (!good) to.delete();

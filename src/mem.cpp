@@ -12,9 +12,36 @@
 namespace mem {
 u8* base = nullptr;
 
+#ifdef __arm__
+u32 STATIC_BASE, THUNK_BASE, ELF_BASE, HEAP_BASE, HEAP_END;
+#endif
+
 static std::mutex g_commit_mtx;
 static std::vector<std::pair<u32, u64>> g_committed;  // [start, end)
 
+#ifdef __arm__
+static u32 g_static_top, g_brk, g_committed_top;
+bool init() {
+    // one block for our small data, the thunks and the game's program (it holds code, and hooks are written into it)
+    const u32 n = STATIC_SIZE + THUNK_SIZE + ELF_SIZE;
+    void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return false;
+    STATIC_BASE = (u32)(uintptr_t)p;
+    THUNK_BASE = STATIC_BASE + STATIC_SIZE;
+    ELF_BASE = THUNK_BASE + THUNK_SIZE;
+    g_static_top = STATIC_BASE;
+    // the game's heap: address space only; memory is taken 16 MB at a time as needed
+    for (u32 mb : {768, 640, 512, 384, 256, 192}) {
+        p = mmap(nullptr, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) continue;
+        g_brk = g_committed_top = HEAP_BASE = (u32)(uintptr_t)p;
+        HEAP_END = HEAP_BASE + (mb << 20);
+        log_info("running directly on 32-bit ARM: program at %08x, heap %u MB at %08x", ELF_BASE, mb, HEAP_BASE);
+        return true;
+    }
+    return false;
+}
+#else
 bool init() {
 #ifdef _WIN32
     base = (u8*)VirtualAlloc(nullptr, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
@@ -27,6 +54,7 @@ bool init() {
     commit(THUNK_BASE, THUNK_SIZE);
     return true;
 }
+#endif
 
 void commit(u32 addr, u32 size) {
 #ifdef __ANDROID__
@@ -40,6 +68,12 @@ void commit(u32 addr, u32 size) {
     if (!VirtualAlloc(base + start, (size_t)(end - start), MEM_COMMIT, PAGE_READWRITE))
         fatal("commit failed %08x+%x", addr, size);
 #else
+#ifdef __arm__
+    if (addr >= STATIC_BASE && addr < ELF_BASE + ELF_SIZE) {  // usable from the start
+        if (addr + size > ELF_BASE + ELF_SIZE) fatal("the game's program is too big: %x", size);
+        return;
+    }
+#endif
     if (mprotect(base + start, (size_t)(end - start), PROT_READ | PROT_WRITE) != 0)
         fatal("commit failed %08x+%x", addr, size);
 #endif
@@ -56,7 +90,9 @@ bool valid(u32 addr, u32 size) {
 
 // ---------------------------------------------------------------- static area
 static std::mutex g_static_mtx;
+#ifndef __arm__
 static u32 g_static_top = STATIC_BASE;
+#endif
 
 u32 static_alloc(u32 size, u32 align) {
     std::lock_guard<std::mutex> lk(g_static_mtx);
@@ -79,8 +115,10 @@ u32 static_str(const char* s) {
 // Small blocks (<= 2048) live in segregated free lists (16-byte classes).
 // Larger blocks use best-fit over a coalescing free map.
 static std::mutex g_heap_mtx;
+#ifndef __arm__
 static u32 g_brk = HEAP_BASE;
 static u32 g_committed_top = HEAP_BASE;
+#endif
 constexpr u32 MAGIC_USED = 0xA110CA7E;
 constexpr u32 MAGIC_FREE = 0xF7EEF7EE;
 constexpr u32 SMALL_MAX = 2048;
@@ -93,6 +131,7 @@ static u32 bump(u32 total) {
     if ((u64)a + total > HEAP_END) fatal("guest heap exhausted");
     g_brk += total;
     while (g_brk > g_committed_top) {
+        if (g_verbose) log_info("[heap] %u MB", (g_committed_top - HEAP_BASE) / 1048576 + 16);
         commit(g_committed_top, 16 * 1024 * 1024);
         g_committed_top += 16 * 1024 * 1024;
     }
