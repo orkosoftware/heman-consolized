@@ -59,6 +59,7 @@ After that, `heman-consolized.exe` starts the game straight away, and you can de
 
 1. Download the `.apk` from the [Releases](../../releases/latest) page on the device and open it. Android asks you to
    allow installing from your browser or file manager the first time.
+   Samsung's Auto Blocker setting, if it is on, stops every app from outside the app stores.
 2. Open **He-Man Consolized**. The first time, a setup screen opens. Choose your game APK (don't install that one, just
    pick it) and your game data (the `.obb`). Setup checks both and says what's wrong if one can't be used. You can also
    choose a song of your own for the title screen.

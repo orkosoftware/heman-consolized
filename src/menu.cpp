@@ -8,6 +8,7 @@
 #include "shared.h"
 #include "bindings.h"
 #include "title_music.h"
+#include <map>
 #include <SDL3/SDL.h>
 #include <deque>
 #include <unordered_map>
@@ -301,6 +302,33 @@ static u32 g_cands_top_text() {
     return 0;
 }
 
+// The Store's top bar had a "buy more gems" button (real money) right of Back. It is hidden and takes no touches;
+// texpatch closes the gap it leaves in the bar's artwork.
+static void hide_gem_shop_button(u32 sys) {
+    static u32 set_visible = elf::sym("_ZN4helo6widget6Widget10setVisibleEh"), set_input = elf::sym("_ZN4helo6widget6Widget15setInputEnabledEh");
+    static u32 get_text = elf::sym("_ZN4helo6widget6WLabel7getTextEv"), set_text = elf::sym("_ZN4helo6widget6WLabel7setTextEPKw");
+    if (!set_visible || !set_input) return;
+    for (u32 q = mem::r32(sys + 0x34); q < mem::r32(sys + 0x38); q += 4) {
+        u32 w = mem::r32(q);
+        // the title is centred on the screen, which is right of the longer frame's middle: spaces after it shift the
+        // lettering left (the bar itself is part of the same widget, so moving that would move the bar)
+        if (w && mem::r32(w + 0x5c) == 7 && get_text && set_text) {
+            u32 t = cpu::call(get_text, {w});
+            std::string cur = t ? wstr_at(t) : "";
+            if (!cur.empty() && cur.back() != ' ') {
+                static std::map<std::string, u32> padded;
+                u32& p = padded[cur];
+                if (!p) p = make_wstr((cur + "   ").c_str());
+                cpu::call(set_text, {w, p});
+            }
+        }
+        // the only picture button there 100 wide (Back is 188, the crystal 36 and not a button)
+        if (!w || mem::r32(w + 0x5c) != 1 || std::fabs(mem::rf(w + 0x1c) - 100) > 1 || std::fabs(mem::rf(w + 0x20) - 70) > 1) continue;
+        if (mem::r8(w + 0x2c)) cpu::call(set_visible, {w, 0});
+        if (mem::r8(w + 0x68)) cpu::call(set_input, {w, 0});
+    }
+}
+
 static void collect() {
     g_cands.clear();
     g_sys_names.clear();  // UISystem objects are freed and their addresses reused: names are cached per frame only
@@ -313,6 +341,7 @@ static void collect() {
         u32 sys = mem::r32(p);
         if (!sys) continue;
         bool visible = mem::r8(sys + 0xad), modal = mem::r8(sys + 0x7c);
+        if (visible && sys_name(sys) == "MUStoreScreen.Top") hide_gem_shop_button(sys);
         if (g_verbose) stack += sys_name(sys) + (modal ? "[M]" : "") + (visible ? "" : "[h]") + " ";
         if (visible && !is_game_layer(sys) && !(g_skip_hud && is_hud(sys)) && !cpu::call(s_in_transition, {sys})) {
             u32 wb = mem::r32(sys + 0x34), we = mem::r32(sys + 0x38);
@@ -436,6 +465,12 @@ static const Cand* find(u32 w) {
 
 // Console-style spatial navigation: start from the highlighted rect (a cell or tile, not the whole widget),
 // prefer targets lined up with it (overlapping on the perpendicular axis), then the smallest edge gap.
+// The top-left Back button of a screen: it carries the B glyph, so the cursor never needs to go there.
+static bool is_back_button(const Cand& c) { return c.kind == BUTTON && c.x <= 60 && c.y <= 40 && c.wd <= 300 && c.ht <= 110; }
+static bool is_top_bar(u32 sys) {
+    const std::string& n = cached_name(sys);
+    return n == "MUWorldSelectTop" || n == "MUStoreScreen.Top" || n == "LoreScreenTop";
+}
 static void move(Action a) {
     const Cand* cur = find(g_focus);
     if (!cur) return;
@@ -448,8 +483,8 @@ static void move(Action a) {
     float best_score = 1e30f;
     for (auto& c : g_cands) {
         if (c.w == g_focus) continue;
-        // the map: the cursor stays on the map itself (B is Back, X is Challenges)
-        if (cached_name(c.sys) == "MUWorldSelectTop") continue;
+        // the map and the Store: the cursor stays off the top bar (B is Back, X is Challenges)
+        if (is_top_bar(c.sys) || is_back_button(c)) continue;
         float ccx = c.x + c.wd / 2, ccy = c.y + c.ht / 2;
         bool horiz = (a == LEFT || a == RIGHT);
         float gap, overlap, perp;
@@ -1045,7 +1080,7 @@ void on_frame() {
         if (a == ACCEPT && g_orko_active) continue;  // A casts Orko's spell (gamepad.cpp)
         if (a == ACCEPT) {
             const Cand* c = find(g_focus);
-            if (c && cached_name(c->sys) == "MUWorldSelectTop") continue;  // the map is still sliding in
+            if (c && is_top_bar(c->sys)) continue;  // the screen is still sliding in
             if (c && g_release_in == 0) {
                 float px = c->x + c->wd / 2, py = c->y + c->ht / 2;
                 GridInfo gi;
@@ -1350,7 +1385,7 @@ static void build_glyphs() {
     } else {
         // B on the top-left Back / Play button of a screen (B does what it does)
         for (auto& c : g_cands) {
-            if (c.kind != BUTTON || c.x > 60 || c.y > 40 || c.wd > 300 || c.ht > 110) continue;
+            if (!is_back_button(c)) continue;
             gl.push_back({c.x + c.wd - gs - 6, c.y + c.ht - gs * 0.6f, gs, 1.f, GLYPH_B});
             break;
         }

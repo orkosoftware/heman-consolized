@@ -469,6 +469,9 @@ void present::init(SDL_Window* w, int* rw, int* rh) {
 #ifdef __ANDROID__
     if (pw < ph) ph = pw * 9 / 16;  // an upright split-screen window: a landscape picture inside it
 #endif
+    // the game fits its 16:9 layout to the width, so on a wider screen (most phones) the bottom would be cut off:
+    // keep the picture 16:9 there, with bars at the sides
+    if (pw * 9 > ph * 16) pw = ph * 16 / 9;
     float s = settings::get().render_scale;
     g_rw = std::max(320, (int)(pw * s));
     g_rh = std::max(240, (int)(ph * s));

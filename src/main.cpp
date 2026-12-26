@@ -28,7 +28,7 @@ namespace fs = std::filesystem;
 bool g_verbose = false;
 // --headless: hidden window, no audio device, no gamepad/keyboard, 60 fps cap (for automated tests)
 bool g_headless = false;
-// --promo: like --headless (muted, no controller, 60 fps cap) but the window is shown, kept on top and the
+// --promo: like --headless (muted, no controller, 60 fps cap) but a real window is shown off-screen, unfocused, and the
 // user's mouse/keyboard are ignored; --shot frames then capture the real window including its title bar.
 bool g_promo = false;
 namespace jni { void init_all(); void set_density(float); }
@@ -487,15 +487,17 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (g_headless) { if (!g_promo) flags |= SDL_WINDOW_HIDDEN; S.fullscreen = false; S.vsync = false; S.window_w = 1280; S.window_h = 720; }
+    if (g_headless) { flags |= SDL_WINDOW_HIDDEN; S.fullscreen = false; S.vsync = false; S.window_w = 1280; S.window_h = 720; }
     if (S.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
     g_window = SDL_CreateWindow("He-Man: The Most Powerful Game in the Universe - Consolized", S.window_w, S.window_h, flags);
     if (!g_window) fatal("SDL_CreateWindow: %s", SDL_GetError());
 #ifdef _WIN32
     if (g_promo) {
         HWND hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
-        if (hwnd) SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-        SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        // a real window, never focused: only its top strip is on the screen, under the taskbar (Windows stops drawing one that is fully outside)
+        if (hwnd) SetWindowPos(hwnd, HWND_BOTTOM, 60, GetSystemMetrics(SM_CYSCREEN) - 24, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+        SDL_ShowWindow(g_window);
     }
 #endif
     g_gl = SDL_GL_CreateContext(g_window);

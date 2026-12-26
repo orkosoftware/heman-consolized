@@ -263,6 +263,20 @@ static bool paint_clear(Img& im) {
     return true;
 }
 
+// The Store's top bar: its left end has a slot for the removed "buy gems" button between Back and the title frame.
+// The frame's end is moved left to sit next to Back, as on the game's other screens, and the frame is made longer.
+// The picture holds three pieces, one above the other: left end, stretched middle, right end.
+static bool paint_store_bar(Img& im) {
+    if (im.w * 216 != im.h * 360) return false;  // not the picture this was made for
+    float s = im.w / 360.f;
+    int from = (int)std::lround(288 * s), to = (int)std::lround(194 * s), rows = im.h / 3, n = im.w - from;
+    for (int y = 0; y < rows; y++) {
+        for (int x = 0; x < n; x++) memcpy(im.at(to + x, y), im.at(from + x, y), 4);  // moves left: never reads a written pixel
+        for (int x = to + n; x < im.w - 1; x++) memcpy(im.at(x, y), im.at(im.w - 1, y), 4);  // plain frame up to the join
+    }
+    return true;
+}
+
 struct Rule {
     const char* suffix;
     bool (*paint)(Img&);
@@ -284,6 +298,7 @@ const Rule RULES[] = {
     {"textures/mu_tutorial/tutorial_divider_arrow.png", paint_clear, Rule::FIXED},
     {"textures/mu_tutorial/help_hand.png", paint_clear, Rule::FIXED},
     {"textures/mu_tutorial/MAA_hand.png", paint_clear, Rule::FIXED},
+    {"textures/mu_store_menu/store_top_bar.png", paint_store_bar, Rule::FIXED},
 };
 
 std::mutex g_mtx;

@@ -11,7 +11,7 @@ JDK = (os.environ.get('ANDROID_JDK') or local[1].strip()).replace('\\', '/')
 if not SDK or not JDK: sys.exit('set ANDROID_SDK and ANDROID_JDK to their folders')
 NDK, BT, JAR = SDK + '/ndk/27.2.12479018', SDK + '/build-tools/34.0.0', SDK + '/platforms/android-34/android.jar'
 REL = '--release' in sys.argv
-VERSION, CODE = '0.9.0', '900'
+VERSION, CODE = '0.9.1', '901'
 OUT = HERE + ('/out-release' if REL else '/out')
 def run(*a, **k):
     r = subprocess.run(a, capture_output=True, text=True, **k)
