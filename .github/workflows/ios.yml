@@ -61,6 +61,7 @@ jobs:
           DATA=$(xcrun simctl get_app_container "$DEV" $ID data)
           cp "$DATA"/Documents/*.log shots/ || true
           cat shots/heman.log
+          grep -E 'self-test|CRASH|FATAL|fatal' shots/heman.log | head -8 | sed 's/^/::notice::/' || true
           grep -q 'self-test: .*PASSED' shots/heman.log
       - uses: actions/upload-artifact@v4
         if: always() && matrix.sdk == 'iphonesimulator'
