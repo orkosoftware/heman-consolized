@@ -26,10 +26,14 @@ jobs:
             curl -sSfL -o external/stb/$f https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/$f
           done
       - name: Build
+        shell: bash  # stops when a command in a pipe fails
         run: |
+          # the errors also go on the build's public page
+          report() { grep -hE "error:|Undefined symbol|symbol\(s\) not found" build.log | sort -u | head -10 | sed "s|$PWD/||g; s/^/::error::/"; }
+          trap report ERR
           cmake -S ios -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=${{ matrix.sdk }} \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DHEMAN_BUILD=${{ github.run_number }}
-          cmake --build build-ios --config Release --target heman -- -quiet CODE_SIGNING_ALLOWED=NO
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DHEMAN_BUILD=${{ github.run_number }} 2>&1 | tee build.log
+          cmake --build build-ios --config Release --target heman -- -quiet CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a build.log
           APP=$(find build-ios -name HeManConsolized.app -type d | head -1)
           mkdir -p out/Payload && cp -R "$APP" out/Payload/
           lipo -info out/Payload/HeManConsolized.app/HeManConsolized

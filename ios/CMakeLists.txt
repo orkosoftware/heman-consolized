@@ -21,7 +21,7 @@ add_executable(heman MACOSX_BUNDLE ${SRC} setup_ios.mm)
 configure_file(${PORT}/src/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h @ONLY)
 target_include_directories(heman PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${PORT}/src ${EXT}/stb)
 target_compile_definitions(heman PRIVATE HEMAN_ARM_CORE HEMAN_RELEASE GLES_SILENCE_DEPRECATION)
-target_compile_options(heman PRIVATE -fsigned-char -Wno-deprecated-declarations -fno-char8_t $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+target_compile_options(heman PRIVATE -fsigned-char -Wno-deprecated-declarations -fno-char8_t)
 target_link_libraries(heman PRIVATE SDL3::SDL3-static z "-framework AudioToolbox" "-framework UIKit" "-framework QuartzCore"
     "-framework UniformTypeIdentifiers" "-framework OpenGLES")
 set_target_properties(heman PROPERTIES
@@ -30,4 +30,5 @@ set_target_properties(heman PROPERTIES
     XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER com.orkosoftware.hemanconsolized
     XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
     XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO
+    XCODE_ATTRIBUTE_CLANG_ENABLE_OBJC_ARC YES  # setup_ios.mm needs it; Xcode projects ignore per-language flags
     XCODE_ATTRIBUTE_ENABLE_BITCODE NO)
