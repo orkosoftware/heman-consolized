@@ -23,4 +23,7 @@ std::string find_obb_beside(const std::string& apk);  // "" when there is none
 extern std::string g_script;           // tests: steps for the window (setup_ui.cpp)
 // The setup window; returns true once the files are in game_dir.
 bool first_start(const std::string& game_dir);
+#ifdef __APPLE__
+std::string documents_dir();  // the app's folder in the Files app, with a "/" at the end
+#endif
 }

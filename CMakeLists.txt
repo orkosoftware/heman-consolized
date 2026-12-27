@@ -11,9 +11,21 @@ list(FILTER ZLIB_SRC EXCLUDE REGEX "gz.*\\.c$")
 add_library(zlib_static STATIC ${ZLIB_SRC})
 target_include_directories(zlib_static PUBLIC ${EXT}/zlib)
 
+# 32-bit Windows (-DCMAKE_TOOLCHAIN_FILE=tools/i686.cmake) has no dynarmic; the game then runs on src/arm_core.h.
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(HEMAN_ARM_CORE_DEFAULT ON)
+else()
+    set(HEMAN_ARM_CORE_DEFAULT OFF)
+endif()
+option(HEMAN_ARM_CORE "run the game on our own ARM processor instead of dynarmic" ${HEMAN_ARM_CORE_DEFAULT})
+
+# The 32-bit program also runs on Windows XP: src/xp_compat.cpp supplies what XP lacks, and XP's own C runtime is used.
+option(HEMAN_XP "32-bit Windows: run on Windows XP too" ${HEMAN_ARM_CORE_DEFAULT})
+
 # ---- dynarmic (built separately for the host; see build.ps1)
 set(DYNARMIC_BUILD ${CMAKE_CURRENT_SOURCE_DIR}/build-dynarmic CACHE PATH "dynarmic build dir")
 add_library(dynarmic_libs INTERFACE)
+if(NOT HEMAN_ARM_CORE)
 target_include_directories(dynarmic_libs INTERFACE
     ${EXT}/dynarmic/src ${EXT}/dynarmic/externals/mcl/include ${EXT}/dynarmic/externals/fmt/include
     ${EXT}/boost_1_86_0)
@@ -23,18 +35,40 @@ target_link_libraries(dynarmic_libs INTERFACE
     ${DYNARMIC_BUILD}/externals/fmt/libfmt.a
     ${DYNARMIC_BUILD}/externals/zydis/libZydis.a
     ${DYNARMIC_BUILD}/externals/zydis/zycore/libZycore.a)
+endif()
 
 # ---- SDL3
-set(CMAKE_PREFIX_PATH ${CMAKE_CURRENT_SOURCE_DIR}/sdk/SDL3 ${CMAKE_PREFIX_PATH})
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    if(HEMAN_XP)
+        set(SDL3_FOLDER ${CMAKE_CURRENT_SOURCE_DIR}/sdk/SDL3-xp)  # static
+    else()
+        set(SDL3_FOLDER ${CMAKE_CURRENT_SOURCE_DIR}/sdk/SDL3-x86)
+    endif()
+else()
+    set(SDL3_FOLDER ${CMAKE_CURRENT_SOURCE_DIR}/sdk/SDL3)
+endif()
+set(SDL3_DIR ${SDL3_FOLDER}/lib/cmake/SDL3)
 find_package(SDL3 REQUIRED CONFIG)
 
 add_executable(heman WIN32
-    src/main.cpp src/mem.cpp src/cpu.cpp src/elf.cpp
+    src/main.cpp src/mem.cpp src/cpu.cpp src/cpu_core.cpp src/xp_compat.cpp src/elf.cpp
     src/hle_libc.cpp src/hle_stdio.cpp src/hle_pthread.cpp src/hle_android.cpp
     src/hle_jni.cpp src/hle_gl.cpp src/hle_sles.cpp src/gamepad.cpp src/menu.cpp src/texpatch.cpp src/button_art.cpp src/setup.cpp src/setup_ui.cpp src/controls.cpp src/title_music.cpp
     src/heman.rc)
 set_target_properties(heman PROPERTIES OUTPUT_NAME heman-consolized)
 target_include_directories(heman PRIVATE ${EXT}/stb)
+if(HEMAN_ARM_CORE)
+    target_compile_definitions(heman PRIVATE HEMAN_ARM_CORE)
+endif()
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    target_compile_options(heman PRIVATE -msse2 -mfpmath=sse)
+    target_link_options(heman PRIVATE -Wl,--large-address-aware)
+endif()
+if(HEMAN_XP)
+    target_compile_definitions(heman PRIVATE HEMAN_XP)
+    target_link_options(heman PRIVATE -Wl,--major-os-version=5 -Wl,--minor-os-version=1
+        -Wl,--major-subsystem-version=5 -Wl,--minor-subsystem-version=1)
+endif()
 configure_file(src/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/version.h @ONLY)
 target_include_directories(heman PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # Release builds (tools/release/make_release.py): no development fall-backs, an icon, no build paths in the program.
@@ -51,7 +85,7 @@ if(HEMAN_ICON)
 endif()
 target_compile_options(heman PRIVATE
     -Wno-deprecated-declarations -fno-char8_t)
-target_link_libraries(heman PRIVATE dynarmic_libs zlib_static SDL3::SDL3 $<$<PLATFORM_ID:Windows>:mfuuid> $<$<PLATFORM_ID:Windows>:ole32> $<$<PLATFORM_ID:Windows>:gdiplus> -static-libgcc -static-libstdc++)
+target_link_libraries(heman PRIVATE dynarmic_libs zlib_static SDL3::SDL3 $<$<PLATFORM_ID:Windows>:mfuuid> $<$<PLATFORM_ID:Windows>:ole32> $<$<PLATFORM_ID:Windows>:gdiplus> $<$<BOOL:${HEMAN_XP}>:-lmsvcrt-os> -static-libgcc -static-libstdc++)
 
 # Copy the game executable and SDL into the game folder so it can be launched by double-clicking.
 option(HEMAN_COPY_TO_GAMEROOT "copy the built exe into gameroot" ON)
@@ -59,5 +93,5 @@ set(GAME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/gameroot)
 if(HEMAN_COPY_TO_GAMEROOT)
 add_custom_command(TARGET heman POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:heman> ${GAME_DIR}/heman-consolized.exe
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/sdk/SDL3/bin/SDL3.dll ${GAME_DIR}/SDL3.dll)
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${SDL3_FOLDER}/bin/SDL3.dll ${GAME_DIR}/SDL3.dll)
 endif()

@@ -16,6 +16,10 @@ configure_file(${PORT}/src/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/ve
 target_include_directories(main PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${EXT}/stb ${EXT}/SDL/include ${EXT}/boost_1_86_0
     ${EXT}/dynarmic/src ${EXT}/dynarmic/externals/mcl/include ${EXT}/dynarmic/externals/fmt/include)
 option(HEMAN_RELEASE "build for a public release" OFF)
+option(HEMAN_ARM_CORE "run the game on our own ARM processor instead of dynarmic" OFF)
+if(HEMAN_ARM_CORE)
+    target_compile_definitions(main PRIVATE HEMAN_ARM_CORE)
+endif()
 if(HEMAN_RELEASE)
     target_compile_definitions(main PRIVATE HEMAN_RELEASE)
     target_compile_options(main PRIVATE -ffile-prefix-map=${PORT}=heman)

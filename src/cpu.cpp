@@ -1,5 +1,5 @@
 // ARM32 guest execution via dynarmic: per-thread JIT stacks, SVC-based HLE thunks.
-#ifndef __arm__  // 32-bit ARM devices run the game directly: cpu_native.cpp
+#if !defined(__arm__) && !defined(HEMAN_ARM_CORE)  // 32-bit ARM devices run the game directly: cpu_native.cpp; 32-bit PCs: cpu_core.cpp
 #include "rt.h"
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/A32/config.h>

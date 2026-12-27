@@ -41,6 +41,7 @@ SOURCE = [
     # not the pictures in android/res: they are drawn from the game's art
     "android/build_apk.py", "android/CMakeLists.txt", "android/AndroidManifest.xml",
     "android/java/com/orkosoftware/hemanconsolized/*.java", "android/res/*/*.xml",
+    "ios/*.mm", "ios/*.txt", "ios/*.in", "ios/*.py", "ios/*.md", ".github/workflows/ios.yml", "tools/i686.cmake", "tools/test/*.cpp",
 ]
 DISCORD = "https://discord.gg/2yk88JfcT9"  # goes in every README and changelog
 GITIGNORE = "/external/\n/build*/\n/android/build-*/\n/android/out*/\n/android/local_paths.txt\n*.keystore\n/android/res/**/*.png\n/sdk/\n/gameroot/\n/game/\n/release/\n__pycache__/\n*.obb\n*.apk\n*.so\n"

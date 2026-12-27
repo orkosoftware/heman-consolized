@@ -8,6 +8,7 @@
 #include "quit_art.h"
 #include "ui_text.h"
 #include "controls.h"
+#include <set>
 #include <vector>
 #include <string>
 
@@ -84,7 +85,7 @@ typedef ptrdiff_t GLsizeiptr;
     X(void, glViewport, (GLint, GLint, GLsizei, GLsizei))                           \
     X(void, glGenerateMipmap, (GLenum))
 
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
 #define FBO_SUFFIX "OES"
 #else
 #define FBO_SUFFIX ""
@@ -129,7 +130,7 @@ static void load_gl() {
     if (!p_##name) p_##name = (ret(APIENTRY*) args)platform::gl_proc(#name "EXT");
     FBO_FUNCS(LOADF)
 #undef LOADF
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     p_glGenerateMipmap = (decltype(p_glGenerateMipmap))platform::gl_proc("glGenerateMipmapOES");
 #endif
     g_loaded = true;
@@ -334,15 +335,38 @@ static void apply_filter_override(GLenum target, GLenum pname, GLint& v) {
     if (pname == 0x2801 && v == 0x2600) v = 0x2601;                 // MIN NEAREST -> LINEAR
     (void)target;
 }
+#ifdef HEMAN_IOS
+// Apple's OpenGL ES 1.1 shows a texture whose size is not a power of two only when it neither repeats nor has smaller copies.
+static std::set<GLuint> g_odd_tex;
+static GLuint bound_texture() { GLint t = 0; p_glGetIntegerv(0x8069, &t); return (GLuint)t; }
+static void fit_odd(GLenum target, GLenum name, GLint& v) {
+    if (target != 0x0DE1 || !g_odd_tex.count(bound_texture())) return;
+    if (name == 0x2802 || name == 0x2803) v = 0x812F;
+    if (name == 0x2801 && v >= 0x2700) v = v & 1 ? 0x2601 : 0x2600;
+}
+static void note_size(GLsizei w, GLsizei h) {
+    GLuint t = bound_texture();
+    if (!((w & (w - 1)) | (h & (h - 1)))) { g_odd_tex.erase(t); return; }
+    g_odd_tex.insert(t);
+    p_glTexParameteri(0x0DE1, 0x2802, 0x812F);
+    p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
+    p_glTexParameteri(0x0DE1, 0x2801, 0x2601);
+}
+#else
+static void fit_odd(GLenum, GLenum, GLint&) {}
+static void note_size(GLsizei, GLsizei) {}
+#endif
 HLE(glTexParameteri) { trace("glTexParameteri", c); if (!g_loaded) { c.ret(0); return; }
     GLint v = I(2);
     apply_filter_override(U(0), U(1), v);
+    fit_odd(U(0), U(1), v);
     p_glTexParameteri(U(0), U(1), v);
 }
 HLE(glTexParameterf) { trace("glTexParameterf", c); if (!g_loaded) { c.ret(0); return; }
     GLint v = (GLint)F(2);
-    if (U(1) == 0x2800 || U(1) == 0x2801) {
+    if (U(1) >= 0x2800 && U(1) <= 0x2803) {
         apply_filter_override(U(0), U(1), v);
+        fit_odd(U(0), U(1), v);
         p_glTexParameteri(U(0), U(1), v);
     } else {
         p_glTexParameterf(U(0), U(1), F(2));
@@ -415,10 +439,11 @@ HLE(glTexImage2D) { trace("glTexImage2D", c); if (!g_loaded) { c.ret(0); return;
     GLsizei w = I(3), h = I(4);
     GLenum fmt = U(6), type = U(7);
     u32 px = c.arg(8);
-#ifndef __ANDROID__
+#ifndef HEMAN_MOBILE
     // GLES unsized formats are valid on desktop compat profiles; BGRA ext not used by this game.
 #endif
     p_glTexImage2D(target, level, ifmt, w, h, I(5), fmt, type, px ? ptr(px) : nullptr);
+    if (target == 0x0DE1 && level == 0) note_size(w, h);
     if (target == 0x0DE1 && level == 0 && px) note_font_upload(w, h, fmt, type, (const unsigned char*)ptr(px));
 }
 HLE(glTranslatef) { trace("glTranslatef", c); if (!g_loaded) { c.ret(0); return; } p_glTranslatef(F(0), F(1), F(2)); }
@@ -436,7 +461,7 @@ HLE(glGenFramebuffersOES) { trace("glGenFramebuffersOES", c); if (!g_loaded) { c
 HLE(glGenRenderbuffersOES) { trace("glGenRenderbuffersOES", c); if (!g_loaded) { c.ret(0); return; } p_glGenRenderbuffers(I(0), p<GLuint>(c.arg(1))); }
 HLE(glRenderbufferStorageOES) { trace("glRenderbufferStorageOES", c); if (!g_loaded) { c.ret(0); return; }
     GLenum f = U(1);
-#ifndef __ANDROID__
+#ifndef HEMAN_MOBILE
     if (f == 0x8D62) f = 0x8051;      // RGB565_OES -> RGB8
     if (f == 0x88F0) f = 0x88F0;      // DEPTH24_STENCIL8 same
 #endif
@@ -446,7 +471,7 @@ HLE(glRenderbufferStorageOES) { trace("glRenderbufferStorageOES", c); if (!g_loa
 // ---------------------------------------------------------------- presentation
 // The game renders into an offscreen framebuffer of fixed size; on swap it is drawn (filtered, aspect-preserving)
 // to the window: a blit on desktop, a textured quad on OpenGL ES 1.1 (Android).
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
 #include "gles_overlay.h"
 #define OV_COLOR ov::color
 #define GEN_MIPMAP "glGenerateMipmapOES"
@@ -457,6 +482,37 @@ HLE(glRenderbufferStorageOES) { trace("glRenderbufferStorageOES", c); if (!g_loa
 #include <SDL3/SDL.h>
 static SDL_Window* g_win = nullptr;
 static int g_rw = 1280, g_rh = 720;
+#ifdef HEMAN_IOS
+// On iOS the screen is a framebuffer of SDL's own, not number 0, and its renderbuffer must be bound when it is shown.
+static GLuint window_fbo() { return (GLuint)SDL_GetNumberProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_OPENGL_FRAMEBUFFER_NUMBER, 0); }
+static GLuint window_rbo() { return (GLuint)SDL_GetNumberProperty(SDL_GetWindowProperties(g_win), SDL_PROP_WINDOW_UIKIT_OPENGL_RENDERBUFFER_NUMBER, 0); }
+#else
+static GLuint window_fbo() { return 0; }
+#endif
+// One of the port's own pictures into the bound texture, with smaller copies when genMip is there.
+static void own_picture(int w, int h, const unsigned char* rgba, void(APIENTRY* genMip)(GLenum)) {
+#ifdef HEMAN_IOS
+    // Apple's OpenGL ES 1.1 makes the smaller copies only for sizes that are powers of two: enlarge to the next one
+    int W = 1, H = 1;
+    while (W < w) W *= 2;
+    while (H < h) H *= 2;
+    std::vector<unsigned char> big((size_t)W * H * 4);
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            float sx = std::clamp((x + 0.5f) * w / W - 0.5f, 0.0f, w - 1.0f), sy = std::clamp((y + 0.5f) * h / H - 0.5f, 0.0f, h - 1.0f);
+            int x0 = (int)sx, y0 = (int)sy, x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+            float fx = sx - x0, fy = sy - y0;
+            for (int k = 0; k < 4; k++) {
+                auto at = [&](int i, int j) { return (float)rgba[((size_t)j * w + i) * 4 + k]; };
+                big[((size_t)y * W + x) * 4 + k] = (unsigned char)((at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy) + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy + 0.5f);
+            }
+        }
+    p_glTexImage2D(0x0DE1, 0, 0x1908, W, H, 0, 0x1908, 0x1401, big.data());
+#else
+    p_glTexImage2D(0x0DE1, 0, 0x1908, w, h, 0, 0x1908, 0x1401, rgba);
+#endif
+    if (genMip) genMip(0x0DE1);
+}
 static GLuint g_fbo = 0, g_fbo_color = 0, g_fbo_depth = 0;
 static GLuint g_game_fbo = 0;  // what the game believes is bound (0 = "window")
 static void(APIENTRY* p_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
@@ -466,7 +522,7 @@ void present::init(SDL_Window* w, int* rw, int* rh) {
     g_win = w;
     int pw, ph;
     SDL_GetWindowSizeInPixels(w, &pw, &ph);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     if (pw < ph) ph = pw * 9 / 16;  // an upright split-screen window: a landscape picture inside it
 #endif
     // the game fits its 16:9 layout to the width, so on a wider screen (most phones) the bottom would be cut off:
@@ -480,14 +536,19 @@ void present::init(SDL_Window* w, int* rw, int* rh) {
 }
 static void ensure_fbo() {
     if (g_fbo) return;
-#ifndef __ANDROID__
+#ifndef HEMAN_MOBILE
+    if (!p_glGenFramebuffers || !p_glFramebufferTexture2D || !p_glRenderbufferStorage)
+        fatal("This PC's graphics driver is too old for the game (no framebuffer objects).\nInstall the newest driver from the maker of the graphics card.");
     p_glBlitFramebuffer = (decltype(p_glBlitFramebuffer))platform::gl_proc("glBlitFramebuffer");
+    if (!p_glBlitFramebuffer) p_glBlitFramebuffer = (decltype(p_glBlitFramebuffer))platform::gl_proc("glBlitFramebufferEXT");
+    if (getenv("HEMAN_NO_BLIT")) p_glBlitFramebuffer = nullptr;
+    if (!p_glBlitFramebuffer) log_info("GL: no blit in this driver, drawing the picture as a texture");
 #endif
     p_glIsEnabled = (decltype(p_glIsEnabled))platform::gl_proc("glIsEnabled");
     p_glGenFramebuffers(1, &g_fbo);
     p_glGenRenderbuffers(1, &g_fbo_color);
     p_glGenRenderbuffers(1, &g_fbo_depth);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     GLint prev = 0;
     p_glGetIntegerv(0x8069, &prev);
     p_glGenTextures(1, &g_fbo_color);
@@ -497,17 +558,30 @@ static void ensure_fbo() {
     p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
     p_glBindTexture(0x0DE1, (GLuint)prev);
 #else
-    p_glBindRenderbuffer(0x8D41, g_fbo_color);
-    p_glRenderbufferStorage(0x8D41, 0x8058 /*RGBA8*/, g_rw, g_rh);
+    if (!p_glBlitFramebuffer) {
+        GLint prev = 0;
+        p_glGetIntegerv(0x8069, &prev);
+        p_glGenTextures(1, &g_fbo_color);
+        p_glBindTexture(0x0DE1, g_fbo_color);
+        ((void(APIENTRY*)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*))platform::gl_proc("glTexImage2D"))(
+            0x0DE1, 0, 0x8058, g_rw, g_rh, 0, 0x1908, 0x1401, nullptr);
+        p_glTexParameteri(0x0DE1, 0x2801, 0x2601); p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
+        p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
+        p_glBindTexture(0x0DE1, (GLuint)prev);
+    } else {
+        p_glBindRenderbuffer(0x8D41, g_fbo_color);
+        p_glRenderbufferStorage(0x8D41, 0x8058 /*RGBA8*/, g_rw, g_rh);
+    }
 #endif
     p_glBindRenderbuffer(0x8D41, g_fbo_depth);
     p_glRenderbufferStorage(0x8D41, 0x88F0 /*DEPTH24_STENCIL8*/, g_rw, g_rh);
     p_glBindRenderbuffer(0x8D41, 0);
     p_glBindFramebuffer(0x8D40, g_fbo);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     p_glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, g_fbo_color, 0);
 #else
-    p_glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, g_fbo_color);
+    if (!p_glBlitFramebuffer) p_glFramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, g_fbo_color, 0);
+    else p_glFramebufferRenderbuffer(0x8D40, 0x8CE0, 0x8D41, g_fbo_color);
 #endif
     p_glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, g_fbo_depth);
     p_glFramebufferRenderbuffer(0x8D40, 0x8D20, 0x8D41, g_fbo_depth);
@@ -523,6 +597,41 @@ static void letterbox(int ww, int wh, int* x, int* y, int* w, int* h) {
     *x = (ww - *w) / 2;
     *y = (wh - *h) / 2;
 }
+#ifndef HEMAN_MOBILE
+// For drivers that cannot copy between framebuffers: the finished picture as a textured rectangle.
+static void draw_picture(int ww, int wh, int x, int y, int w, int h, bool smooth) {
+    using V = void(APIENTRY*)();
+    static auto pushA = (void(APIENTRY*)(GLbitfield))platform::gl_proc("glPushAttrib");
+    static auto popA = (V)platform::gl_proc("glPopAttrib");
+    static auto ortho = (void(APIENTRY*)(double, double, double, double, double, double))platform::gl_proc("glOrtho");
+    static auto begin = (void(APIENTRY*)(GLenum))platform::gl_proc("glBegin");
+    static auto end = (V)platform::gl_proc("glEnd");
+    static auto uv = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
+    static auto vtx = (void(APIENTRY*)(float, float))platform::gl_proc("glVertex2f");
+    static auto env = (void(APIENTRY*)(GLenum, GLenum, GLint))platform::gl_proc("glTexEnvi");
+    static auto unit = (void(APIENTRY*)(GLenum))platform::gl_proc("glActiveTexture");
+    pushA(0xFFFFF);
+    if (unit) unit(0x84C0);
+    p_glViewport(0, 0, ww, wh);
+    for (GLenum off : {0x0C11, 0x0BE2, 0x0BC0, 0x0B71, 0x0B90, 0x0B44, 0x0B50, 0x0B60}) p_glDisable(off);
+    p_glMatrixMode(0x1701); p_glPushMatrix(); p_glLoadIdentity();
+    ortho(0, ww, 0, wh, -1, 1);
+    p_glMatrixMode(0x1702); p_glPushMatrix(); p_glLoadIdentity();
+    p_glMatrixMode(0x1700); p_glPushMatrix(); p_glLoadIdentity();
+    p_glEnable(0x0DE1);
+    p_glBindTexture(0x0DE1, g_fbo_color);
+    p_glTexParameteri(0x0DE1, 0x2800, smooth ? 0x2601 : 0x2600); p_glTexParameteri(0x0DE1, 0x2801, smooth ? 0x2601 : 0x2600);
+    env(0x2300, 0x2200, 0x1E01);  // the texture as it is
+    begin(0x0007);
+    uv(0, 0); vtx((float)x, (float)y); uv(1, 0); vtx((float)(x + w), (float)y);
+    uv(1, 1); vtx((float)(x + w), (float)(y + h)); uv(0, 1); vtx((float)x, (float)(y + h));
+    end();
+    p_glMatrixMode(0x1700); p_glPopMatrix();
+    p_glMatrixMode(0x1702); p_glPopMatrix();
+    p_glMatrixMode(0x1701); p_glPopMatrix();
+    popA();
+}
+#endif
 std::vector<int> g_shot_frames;
 int g_shot_every = 0;
 static int g_frame = 0;
@@ -549,7 +658,7 @@ using GlVU = void(APIENTRY*)(GLuint);
 using GlVtx = void(APIENTRY*)(float, float);
 static void draw_controls(const controls::View& cv, float bx, float by, float sx, float sy, float ow, float oh,
                           GlVU begin, GlV end, GlVtx vtx) {
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     const auto texCoord = ov::texcoord;
 #else
     static auto texCoord = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
@@ -564,8 +673,7 @@ static void draw_controls(const controls::View& cv, float bx, float by, float sx
         p_glTexParameteri(0x0DE1, 0x2801, genMip ? 0x2703 : 0x2601);
         p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
         p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
-        p_glTexImage2D(0x0DE1, 0, 0x1908, w, h, 0, 0x1908, 0x1401, rgba);
-        if (genMip) genMip(0x0DE1);
+        own_picture(w, h, rgba, genMip);
     };
     if (!text_tex[0]) {
         for (int i = 0; i < ui_text::COUNT; i++) {
@@ -730,7 +838,7 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
     }
     using V = void(APIENTRY*)();
     using VU = void(APIENTRY*)(GLuint);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     // the state is saved and restored around the whole final picture (present::swap)
     const auto begin = ov::begin; const auto end = ov::end; const auto vtx = ov::vertex;
     auto ortho = [](double l, double r, double b, double t, double n, double f) { ov::p_orthof((float)l, (float)r, (float)b, (float)t, (float)n, (float)f); };
@@ -755,7 +863,7 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
     p_glMatrixMode(0x1700); p_glPushMatrix(); p_glLoadIdentity();
     p_glMatrixMode(0x1702); p_glPushMatrix(); p_glLoadIdentity();
     p_glViewport(0, 0, ww, wh);
-#ifndef __ANDROID__
+#ifndef HEMAN_MOBILE
     for (int u = 0; u < 4; u++) { p_glActiveTexture(0x84C0 + u); p_glDisable(0x0DE1); }
 #endif
     p_glActiveTexture(0x84C0);
@@ -769,7 +877,7 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
         const int style = bindings::style();
         GLuint* tex = all[style];
         static auto genMip = (void(APIENTRY*)(GLenum))platform::gl_proc(GEN_MIPMAP);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
         const auto texCoord = ov::texcoord;
 #else
         static auto texCoord = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
@@ -781,8 +889,7 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
                 p_glTexParameteri(0x0DE1, 0x2801, genMip ? 0x2703 : 0x2601);  // MIN: LINEAR_MIPMAP_LINEAR
                 p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
                 p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
-                p_glTexImage2D(0x0DE1, 0, 0x1908, glyphs::SIZE, glyphs::SIZE, 0, 0x1908, 0x1401, i < glyphs::COUNT ? glyphs::round(style, i) : quit_art::DATA);
-                if (genMip) genMip(0x0DE1);
+                own_picture(glyphs::SIZE, glyphs::SIZE, i < glyphs::COUNT ? glyphs::round(style, i) : quit_art::DATA, genMip);
             }
         }
         p_glEnable(0x0DE1);
@@ -854,9 +961,9 @@ void present::swap() {
     SDL_GetWindowSizeInPixels(g_win, &ww, &wh);
     int x, y, w, h;
     letterbox(ww, wh, &x, &y, &w, &h);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     ov::save();
-    p_glBindFramebuffer(0x8D40, 0);
+    p_glBindFramebuffer(0x8D40, window_fbo());
     p_glViewport(0, 0, ww, wh);
     GLfloat cc[4];
     p_glGetFloatv(0x0C22, cc);
@@ -886,30 +993,41 @@ void present::swap() {
 #else
     GLboolean sc = p_glIsEnabled(0x0C11);
     if (sc) p_glDisable(0x0C11);
-    p_glBindFramebuffer(0x8CA8, g_fbo);   // READ
-    p_glBindFramebuffer(0x8CA9, 0);       // DRAW
+    if (p_glBlitFramebuffer) {
+        p_glBindFramebuffer(0x8CA8, g_fbo);   // READ
+        p_glBindFramebuffer(0x8CA9, 0);       // DRAW
+    } else p_glBindFramebuffer(0x8D40, 0);
     GLfloat cc[4];
     p_glGetFloatv(0x0C22, cc);
     p_glClearColor(0, 0, 0, 1);
     p_glClear(0x4000);
     p_glClearColor(cc[0], cc[1], cc[2], cc[3]);
     bool same = (w == g_rw && h == g_rh);
-    p_glBlitFramebuffer(0, 0, g_rw, g_rh, x, y, x + w, y + h, 0x4000,
-                        same || !settings::get().smooth_upscale ? 0x2600 : 0x2601);
+    if (!p_glBlitFramebuffer) draw_picture(ww, wh, x, y, w, h, !same && settings::get().smooth_upscale);
+    else p_glBlitFramebuffer(0, 0, g_rw, g_rh, x, y, x + w, y + h, 0x4000,
+                             same || !settings::get().smooth_upscale ? 0x2600 : 0x2601);
 #endif
     draw_focus_overlay(ww, wh, x, y, w, h);
     if ((g_shot_every && g_frame % g_shot_every == 0) || std::find(g_shot_frames.begin(), g_shot_frames.end(), g_frame) != g_shot_frames.end()) {
         static auto readpx = (void(APIENTRY*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))platform::gl_proc("glReadPixels");
         std::vector<u8> px((size_t)ww * wh * 4);
-#ifndef __ANDROID__
-        p_glBindFramebuffer(0x8CA8, 0);
+#ifndef HEMAN_MOBILE
+        p_glBindFramebuffer(p_glBlitFramebuffer ? 0x8CA8 : 0x8D40, 0);
 #endif
         readpx(0, 0, ww, wh, 0x1908, 0x1401, px.data());
         std::string path = g_save_dir + "shot_" + std::to_string(g_frame) + ".bmp";
         save_bmp(path, ww, wh, px);
         log_info("screenshot %s", path.c_str());
     }
+#ifdef HEMAN_IOS
+    GLint rbo = 0;
+    p_glGetIntegerv(0x8CA7 /*RENDERBUFFER_BINDING*/, &rbo);
+    p_glBindRenderbuffer(0x8D41, window_rbo());
+#endif
     SDL_GL_SwapWindow(g_win);
+#ifdef HEMAN_IOS
+    p_glBindRenderbuffer(0x8D41, (GLuint)rbo);
+#endif
     // --promo: grab the composited window (title bar included) a few frames after the requested one
     static std::vector<int> pending;
     if (platform::promo()) {
@@ -918,7 +1036,7 @@ void present::swap() {
             if (pending[i] == g_frame) platform::capture_window(g_save_dir + "promo_" + std::to_string(g_frame - 4) + ".bmp");
     }
     p_glBindFramebuffer(0x8D40, real_fbo(g_game_fbo));
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     ov::p_colorMask(1, 1, 1, 1);
     ov::restore();
 #else
@@ -935,6 +1053,25 @@ void present::window_to_render(float wx, float wy, float* rx, float* ry) {
     *rx = (px - x) * g_rw / std::max(1, w);
     *ry = (py - y) * g_rh / std::max(1, h);
 }
+#ifdef HEMAN_IOS
+bool present::self_test() {
+    load_gl();
+    ensure_fbo();
+    p_glBindFramebuffer(0x8D40, g_fbo);
+    bool ok = p_glCheckFramebufferStatus(0x8D40) == 0x8CD5;
+    for (int i = 0; i < 90; i++) {
+        p_glClearColor(0.1f, 0.5f, 0.3f, 1);
+        p_glClear(0x4000);
+        present::swap();
+    }
+    p_glBindFramebuffer(0x8D40, g_fbo);
+    unsigned char px[4] = {};
+    ((void(*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))platform::gl_proc("glReadPixels"))(g_rw / 2, g_rh / 2, 1, 1, 0x1908, 0x1401, px);
+    GLenum err = p_glGetError();
+    log_info("self-test: picture %dx%d, framebuffer %s, middle %d,%d,%d, error %x", g_rw, g_rh, ok ? "ok" : "incomplete", px[0], px[1], px[2], err);
+    return ok && !err && px[1] > 110 && px[1] < 145;
+}
+#endif
 static void game_bind_fbo(GLenum target, GLuint f) {
     ensure_fbo();
     g_game_fbo = f;

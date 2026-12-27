@@ -12,42 +12,61 @@
 namespace mem {
 u8* base = nullptr;
 
-#ifdef __arm__
+#ifdef HEMAN_HOST32
 u32 STATIC_BASE, THUNK_BASE, ELF_BASE, HEAP_BASE, HEAP_END;
 #endif
 
 static std::mutex g_commit_mtx;
 static std::vector<std::pair<u32, u64>> g_committed;  // [start, end)
 
-#ifdef __arm__
+#ifdef HEMAN_HOST32
 static u32 g_static_top, g_brk, g_committed_top;
 bool init() {
     // one block for our small data, the thunks and the game's program (it holds code, and hooks are written into it)
     const u32 n = STATIC_SIZE + THUNK_SIZE + ELF_SIZE;
+#ifdef _WIN32
+    void* p = VirtualAlloc(nullptr, n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!p) return false;
+#else
     void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return false;
+#endif
     STATIC_BASE = (u32)(uintptr_t)p;
     THUNK_BASE = STATIC_BASE + STATIC_SIZE;
     ELF_BASE = THUNK_BASE + THUNK_SIZE;
     g_static_top = STATIC_BASE;
     // the game's heap: address space only; memory is taken 16 MB at a time as needed
     for (u32 mb : {768, 640, 512, 384, 256, 192}) {
-        p = mmap(nullptr, (size_t)mb << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+#ifdef _WIN32
+        p = VirtualAlloc(nullptr, (size_t)mb << 20, MEM_RESERVE, PAGE_NOACCESS);
+        if (!p) continue;
+#else
+        // a little extra, to start on a 64 KB step: commit() rounds down to 16 KB, and must not reach below our block
+        p = mmap(nullptr, ((size_t)mb << 20) + 0x10000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (p == MAP_FAILED) continue;
-        g_brk = g_committed_top = HEAP_BASE = (u32)(uintptr_t)p;
+#endif
+        g_brk = g_committed_top = HEAP_BASE = ((u32)(uintptr_t)p + 0xFFFF) & ~0xFFFFu;
         HEAP_END = HEAP_BASE + (mb << 20);
-        log_info("running directly on 32-bit ARM: program at %08x, heap %u MB at %08x", ELF_BASE, mb, HEAP_BASE);
+        log_info("32-bit system: program at %08x, heap %u MB at %08x", ELF_BASE, mb, HEAP_BASE);
         return true;
     }
     return false;
 }
 #else
+static u64 g_reserved = 0x100000000ull;
 bool init() {
 #ifdef _WIN32
     base = (u8*)VirtualAlloc(nullptr, 0x100000000ull, MEM_RESERVE, PAGE_NOACCESS);
 #else
-    void* p = mmap(nullptr, 0x100000000ull, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    base = p == MAP_FAILED ? nullptr : (u8*)p;
+    // Address space only. iOS may not give an app all of it; the game itself needs far less.
+    for (u64 size : {0x100000000ull, 0x80000000ull, 0x50000000ull}) {
+        void* p = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (p == MAP_FAILED) continue;
+        base = (u8*)p;
+        if (size != 0x100000000ull) log_info("address space: %u MB", (u32)(size >> 20));
+        g_reserved = size;
+        break;
+    }
 #endif
     if (!base) return false;
     commit(STATIC_BASE, STATIC_SIZE);
@@ -57,7 +76,7 @@ bool init() {
 #endif
 
 void commit(u32 addr, u32 size) {
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     constexpr u32 PAGE = 0x4000;  // newer phones have 16 KB pages
 #else
     constexpr u32 PAGE = 0x1000;
@@ -68,7 +87,7 @@ void commit(u32 addr, u32 size) {
     if (!VirtualAlloc(base + start, (size_t)(end - start), MEM_COMMIT, PAGE_READWRITE))
         fatal("commit failed %08x+%x", addr, size);
 #else
-#ifdef __arm__
+#ifdef HEMAN_HOST32
     if (addr >= STATIC_BASE && addr < ELF_BASE + ELF_SIZE) {  // usable from the start
         if (addr + size > ELF_BASE + ELF_SIZE) fatal("the game's program is too big: %x", size);
         return;
@@ -90,7 +109,7 @@ bool valid(u32 addr, u32 size) {
 
 // ---------------------------------------------------------------- static area
 static std::mutex g_static_mtx;
-#ifndef __arm__
+#ifndef HEMAN_HOST32
 static u32 g_static_top = STATIC_BASE;
 #endif
 
@@ -115,7 +134,7 @@ u32 static_str(const char* s) {
 // Small blocks (<= 2048) live in segregated free lists (16-byte classes).
 // Larger blocks use best-fit over a coalescing free map.
 static std::mutex g_heap_mtx;
-#ifndef __arm__
+#ifndef HEMAN_HOST32
 static u32 g_brk = HEAP_BASE;
 static u32 g_committed_top = HEAP_BASE;
 #endif
@@ -128,6 +147,9 @@ static std::multimap<u32, u32> g_free_by_size;      // total size -> block addr
 
 static u32 bump(u32 total) {
     u32 a = g_brk;
+#ifndef HEMAN_HOST32
+    if ((u64)a + total + 16 * 1024 * 1024 > g_reserved) fatal("guest heap exhausted");
+#endif
     if ((u64)a + total > HEAP_END) fatal("guest heap exhausted");
     g_brk += total;
     while (g_brk > g_committed_top) {

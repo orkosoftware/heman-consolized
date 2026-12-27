@@ -72,6 +72,9 @@ namespace present {
 void init(SDL_Window* w, int* render_w, int* render_h);  // main thread, GL context current
 void swap();                                              // game thread
 void window_to_render(float wx, float wy, float* rx, float* ry);
+#ifdef HEMAN_IOS
+bool self_test();  // draws one picture without the game (ios/README.md)
+#endif
 }
 void push_key(int keycode, bool down);
 #include "gamepad.h"

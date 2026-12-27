@@ -50,7 +50,7 @@ HLE(ALooper_pollAll) {
     platform::gl_hold_point();
     std::unique_lock<std::mutex> lk(looper::mtx);
     for (;;) {
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
         lk.unlock();
         platform::gl_hold_point();
         lk.lock();
@@ -71,7 +71,7 @@ HLE(ALooper_pollAll) {
             c.ret((u32)g_input_ident);
             return;
         }
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
         // The game's main loop asks again and again until 17 ms have passed since its last frame. Rest a moment
         // between the questions (not on the first one after a frame) to save the battery.
         if (timeout == 0) {
