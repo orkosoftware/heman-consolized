@@ -597,6 +597,7 @@ static void probe_entries(const Cand& c, bool force = false) {
 static bool g_grid_tabs = false;  // focus is on the tab row
 static int g_cell = 0, g_tab = 0;
 static u32 g_grid_widget = 0;
+static bool g_cell_moved = false;  // the cursor went to g_cell and the game has yet to select it; else a tap may select
 struct GridInfo { u32 model = 0, grid = 0; int ngrids = 0, active = -1, ncells = 0, cols = 1; float sx = 0, sy = 0, tabh = 0; };
 static bool grid_info(const Cand& c, GridInfo& g) {
     g.model = mem::r32(c.w + 0xd8);
@@ -671,6 +672,7 @@ static bool grid_action(const Cand& c, Action a, float* press_x, float* press_y)
     }
     if (next < 0) return false;
     g_cell = next;
+    g_cell_moved = true;
     grid_reveal(c, g, g_cell);
     return true;
 }
@@ -1064,6 +1066,7 @@ void on_frame() {
                 g_grid_tabs = false;
                 g_tab = t;
                 g_cell = 0;
+                g_cell_moved = true;
                 g_grid_widget = c.w;
                 break;
             }
@@ -1168,6 +1171,11 @@ void on_frame() {
             }
             if (grid_info(*c, g)) {
                 float r[4];
+                // an item or tab tapped on the screen: the cursor goes there instead of pulling the selection back
+                if (int sel = g.grid ? (int)mem::r32(g.grid + 0x10) : -1; sel >= 0) {
+                    if (sel == g_cell) { if (g_release_in == 0) g_cell_moved = false; }
+                    else if (!g_cell_moved) g_cell = sel;
+                }
                 if (g.ncells > 0 && g_cell >= g.ncells) g_cell = g.ncells - 1;
                 if (g_grid_tabs) { tab_rect(*c, g, g_tab, r); memcpy(g_focus_rect, r, sizeof r); }
                 else if (cell_rect(g, g_cell, r)) {

@@ -139,6 +139,7 @@ static Pad g_prev;
 static int g_dbg = 0;
 // Latched controller actions, consumed by the hooked HemanGamePad accessors (the game runs its input
 // tick twice per frame, so transient slot phases written by us can be cleared before the hero reads them).
+static int g_frame = 0;
 static std::atomic<int> g_attack_latch{0}, g_jump_latch{0};
 // Jump buffering: a press is remembered for JUMP_BUFFER_NS and offered to the hero every time the game asks,
 // until a state actually performs the jump (signalled by CPlayerCharacter::setJumpSwipeActive(1)).
@@ -154,12 +155,16 @@ static bool jump_buffered() {
     return t && platform::now_ns() - t < JUMP_BUFFER_NS;
 }
 static std::atomic<u32> g_jump_player{0};  // hero whose jump-swipe flag we may need to clear
+static bool jump_by_finger();
 static void hook_set_jump_swipe_active(Ctx& c) {
     mem::w8(c.r(0) + 0x84, (u8)c.r(1));
     if (c.r(1) & 0xFF) {
-        g_jump_player = c.r(0);
+        // A swiped jump keeps the flag until the finger lifts (the game's own rule): it is what stops that lift from
+        // counting as an air attack, so only a jump from a button or stick is released by us (see apply).
+        g_jump_player = jump_by_finger() ? 0 : c.r(0);
         s64 t = g_jump_press_ns;
         if (g_verbose && t) log_info("[jump] performed %.1f ms after press", (platform::now_ns() - t) / 1e6);
+        if (g_verbose && !t) log_info("[jump] f%u performed by a swipe", g_frame);
         g_jump_press_ns = 0;  // the game used the jump
     }
 }
@@ -172,6 +177,11 @@ static u32 game_input_data() {
     return im ? cpu::call(s_gim_data, {im}) : 0;
 }
 static u32 slot_phase(u32 gid, int i) { return gid ? mem::r32(gid + i * 0x48 + 0x14) : 0; }
+static bool jump_by_finger() {
+    if (jump_buffered() || g_prev.jump || g_action_ticks > 0) return false;
+    u32 gid = game_input_data();
+    return gid && (slot_phase(gid, 4) != 0 || mem::r32(gid + 4 * 0x48 + 0x1c) == 3);
+}
 // Attack: fires on PRESS. The press is offered as "released" (4, what a touch tap produces) for up to
 // ATTACK_BUFFER_NS, until a hero state that acts on attacks reads it (idle/walk/run/jump/combo...).
 // Holding afterwards reports "pressed" once then "held" so the game's own charge logic runs; letting go after
@@ -214,7 +224,12 @@ static void attack_state(Ctx& c, int slot) {
         if (g_attack_latch > 0) { c.ret(4); return; }
         if (g_attack_held) { c.ret(g_attack_fresh.exchange(false) ? 1 : 3); return; }
     }
-    c.ret(slot_phase(game_input_data(), slot));
+    u32 ph = slot_phase(game_input_data(), slot);
+    if (g_verbose && ph == 4 && attack_consumer(c.r(14))) {
+        u32 off = 0;
+        log_info("[attack] f%u by a finger lifting (%s)", g_frame, elf::name_for(c.r(14) & ~1u, &off));
+    }
+    c.ret(ph);
 }
 static void hook_default_attack(Ctx& c) { attack_state(c, 4); }
 // Landing recovery ignores attacks in the original (only movement may cancel it). With a controller that makes
@@ -500,7 +515,6 @@ static float wf_call(u32 fn, u32 w) { u32 v = cpu::call(fn, {w}); float f; memcp
 static u32 s_orko_tick_orig, s_orko_pressed, s_orko_dragged, s_orko_released, s_rend_alpha;
 static std::atomic<u32> g_orko{0};
 static std::atomic<int> g_orko_frame{-100};
-static int g_frame = 0;
 // The title theme's AL source is turned down while the player's own title song plays (title_music). The source is the
 // one a thread queues audio on right after reading the theme file. Turning the source down takes effect at once;
 // the game streams about 4 s ahead.
