@@ -11,6 +11,15 @@
 #include <vector>
 #include <functional>
 #include <filesystem>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define HEMAN_IOS
+#endif
+#endif
+#if defined(__ANDROID__) || defined(HEMAN_IOS)
+#define HEMAN_MOBILE  // touch screen, OpenGL ES 1.1, and a system that takes the screen away in the background
+#endif
 #ifndef _WIN32
 // opening a file by std::filesystem path, as on Windows (used with plain ASCII modes only)
 inline FILE* _wfopen(const char* path, const wchar_t* mode) {
@@ -41,8 +50,9 @@ extern bool g_verbose;
 namespace mem {
 extern u8* base;
 
-#ifdef __arm__
-// the game runs directly, so its addresses are ordinary ones, chosen by the system in init()
+#if defined(__arm__) || defined(__i386__)
+#define HEMAN_HOST32
+// a 32-bit system has no room for a guest address space of its own: the game's addresses are ordinary ones, chosen in init()
 extern u32 STATIC_BASE, THUNK_BASE, ELF_BASE, HEAP_BASE, HEAP_END;
 constexpr u32 STATIC_SIZE = 0x00400000;
 constexpr u32 THUNK_SIZE  = 0x00100000;

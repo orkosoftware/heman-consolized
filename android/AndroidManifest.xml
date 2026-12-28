@@ -9,6 +9,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- only Android 8 and 9 need this, to save the game files for Windows into the Download folder -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
+    <!-- up to Android 10, setup can read the original game's data file (or the Download folder) once this is allowed -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <!-- setup looks for the original game, in either edition, to copy its files -->
     <queries>
         <package android:name="com.chillingo.heman.android.ajagplay" />
@@ -17,6 +19,7 @@
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
+        android:requestLegacyExternalStorage="true"
         android:allowBackup="true"
         android:fullBackupContent="@xml/backup_old"
         android:dataExtractionRules="@xml/backup"

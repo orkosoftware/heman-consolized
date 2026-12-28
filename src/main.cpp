@@ -6,8 +6,8 @@
 #endif
 #ifdef __ANDROID__
 #include <jni.h>
-#include <condition_variable>
 #endif
+#include <condition_variable>
 #include "shared.h"
 #include "activity.h"
 #include "settings.h"
@@ -23,11 +23,22 @@
 #include <fstream>
 #include <chrono>
 #include <thread>
+#ifdef __APPLE__
+#include <csignal>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 bool g_verbose = false;
 // --headless: hidden window, no audio device, no gamepad/keyboard, 60 fps cap (for automated tests)
 bool g_headless = false;
+#ifdef _WIN32
+// Laptops with two graphics chips: ask the NVIDIA / AMD driver for the fast one
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 // --promo: like --headless (muted, no controller, 60 fps cap) but a real window is shown off-screen, unfocused, and the
 // user's mouse/keyboard are ignored; --shot frames then capture the real window including its title bar.
 bool g_promo = false;
@@ -42,7 +53,7 @@ void log_info(const char* fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     std::lock_guard<std::mutex> lk(g_log_mtx);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     SDL_Log("%s", buf);
 #else
     fprintf(stdout, "%s\n", buf);
@@ -132,9 +143,10 @@ static SDL_AudioStream* g_audio = nullptr;
 static std::atomic<bool> g_quit{false};
 
 namespace platform {
+void* gl_proc(const char* name) { return (void*)SDL_GL_GetProcAddress(name); }
 void get_render_size(int* w, int* h) { *w = g_render_w; *h = g_render_h; }
-#ifdef __ANDROID__
-// Android takes the screen away while the app is in the background. The game's drawing thread lets go of it at a
+#ifdef HEMAN_MOBILE
+// The system takes the screen away while the app is in the background. The game's drawing thread lets go of it at a
 // safe point (after a frame, or while waiting for events) and waits there until the app is back.
 static std::mutex g_hold_mtx;
 static std::condition_variable g_hold_cv;
@@ -149,6 +161,10 @@ void gl_hold_point() {
     if (!t_gl_owner) return;
     std::unique_lock<std::mutex> lk(g_hold_mtx);
     if (!g_hold) return;
+#ifdef HEMAN_IOS
+    // iOS stops an app that still has drawing under way when it goes to the background
+    if (auto finish = (void (*)())gl_proc("glFinish")) finish();
+#endif
     SDL_GL_MakeCurrent(g_window, nullptr);
     g_held = true;
     g_hold_cv.notify_all();
@@ -171,7 +187,6 @@ void gl_hold_point() {}
 void gl_make_current(bool cur) { SDL_GL_MakeCurrent(g_window, cur ? g_gl : nullptr); }
 void gl_swap() { present::swap(); }
 #endif
-void* gl_proc(const char* name) { return (void*)SDL_GL_GetProcAddress(name); }
 s64 now_ns() { return (s64)SDL_GetTicksNS(); }
 float master_volume() { return settings::get().volume; }
 bool promo() { return g_promo; }
@@ -330,6 +345,10 @@ void push_key(int keycode, bool down) {
 static std::string exe_dir() {
 #ifdef __ANDROID__
     return std::string(SDL_GetAndroidInternalStoragePath()) + "/";  // SetupActivity.java puts the files there
+#elif defined(HEMAN_IOS)
+    // the app itself is read-only: the game's files and the save go in its own storage
+    static const std::string dir = [] { char* p = SDL_GetPrefPath("HeManPort", "HeMan"); std::string r = p ? p : "./"; SDL_free(p); return r; }();
+    return dir;
 #endif
     const char* b = SDL_GetBasePath();
     return b ? b : "./";
@@ -422,7 +441,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
              (unsigned long long)((u8*)er->ExceptionAddress - (u8*)mod),
              er->NumberParameters > 1 ? (void*)er->ExceptionInformation[1] : nullptr);
     u8* fa = er->NumberParameters > 1 ? (u8*)er->ExceptionInformation[1] : nullptr;
-    if (fa >= mem::base && fa < mem::base + 0x100000000ull) log_info("  -> guest address %08x", (u32)(fa - mem::base));
+    if ((u64)(fa - mem::base) < 0x100000000ull) log_info("  -> guest address %08x", (u32)(fa - mem::base));
     cpu::dump_current_guest();
     extern void gl_dump_trace();
     gl_dump_trace();
@@ -430,9 +449,9 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS* ep) {
 }
 #endif
 
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
 static std::atomic<bool> g_in_background{false};
-// Called while Android is still waiting for us, before the app goes to the background and after it is back.
+// Called while the system is still waiting for us, before the app goes to the background and after it is back.
 static bool SDLCALL app_event(void*, SDL_Event* e) {
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND && !g_in_background.exchange(true)) {
         log_info("to the background");
@@ -450,6 +469,7 @@ static bool SDLCALL app_event(void*, SDL_Event* e) {
     }
     return true;
 }
+#ifdef __ANDROID__
 static void leave_app() {
     JNIEnv* env = (JNIEnv*)SDL_GetAndroidJNIEnv();
     jobject act = (jobject)SDL_GetAndroidActivity();
@@ -459,6 +479,21 @@ static void leave_app() {
     SDL_Delay(400);
 }
 #endif
+#endif
+#ifdef __APPLE__
+// A crash leaves its place in heman.log, which the player can send from the Files app.
+static void on_crash(int sig, siginfo_t* si, void*) {
+    static std::atomic<bool> once{false};
+    if (!once.exchange(true)) {
+        u8* fa = (u8*)si->si_addr;
+        log_info("CRASH signal %d, address %p", sig, (void*)fa);
+        if ((u64)(fa - mem::base) < 0x100000000ull) log_info("  -> guest address %08x", (u32)(fa - mem::base));
+        cpu::dump_current_guest();
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+#endif
 
 int main(int argc, char** argv) {
     // --texpatch-test <in.png> <out.png>: repaint one picture and exit (development check)
@@ -466,6 +501,14 @@ int main(int argc, char** argv) {
         if (!strcmp(argv[i], "--texpatch-test")) return texpatch::patch_file(argv[i + 1], argv[i + 2]) ? 0 : 1;
 #ifdef _WIN32
     SetUnhandledExceptionFilter(crash_filter);
+#endif
+#ifdef __APPLE__
+    for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE}) {
+        struct sigaction sa{};
+        sa.sa_sigaction = on_crash;
+        sa.sa_flags = SA_SIGINFO;
+        sigaction(sig, &sa, nullptr);
+    }
 #endif
     std::string lib;
     std::string save_override;
@@ -485,8 +528,9 @@ int main(int argc, char** argv) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");  // swipes near the edge are moves: leaving takes two
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");  // fingers are handled as fingers, all of them
     char* pref = nullptr;
     g_save_dir = exe_dir() + "save/";
@@ -501,23 +545,40 @@ int main(int argc, char** argv) {
         g_save_dir = (fs::u8path(save_override) / "").u8string();
     }
     SDL_free(pref);
+#ifdef HEMAN_IOS
+    {   // in the app's folder in the Files app; the log of the start before is kept, for when that one crashed
+        std::error_code ec;
+        fs::path log = fs::u8path(setup::documents_dir()) / "heman.log";
+        fs::rename(log, fs::u8path(setup::documents_dir()) / "heman-previous.log", ec);
+        g_log = fopen(log.string().c_str(), "w");
+    }
+#else
     g_log = fopen((fs::u8path(g_save_dir) / "heman.log").string().c_str(), "w");
+#endif
     std::string settings_path = (fs::u8path(g_save_dir) / "settings.ini").u8string();
     settings::load(settings_path);
     settings::save(settings_path);  // write defaults / normalise
     if (settings::get().verbose) g_verbose = true;
 
-    if (!find_dirs(argc, argv, lib)) {
+    bool self_test = false;
+#ifdef HEMAN_IOS
+    for (int i = 1; i < argc; i++) self_test |= !strcmp(argv[i], "--self-test");  // checks an iPhone without the game's files
+#endif
+    if (!find_dirs(argc, argv, lib) && !self_test) {
         if (!first_start_setup()) { SDL_Quit(); return 0; }
         if (!find_dirs(argc, argv, lib))
             fatal("The game's files are missing from %s. Delete that folder and start again to set up.", install_dir().u8string().c_str());
     }
     log_info("He-Man: The Most Powerful Game in the Universe - Consolized %s\ndata: %s\nsave: %s", HEMAN_VERSION, g_data_dir.c_str(), g_save_dir.c_str());
 
+#ifdef HEMAN_IOS
+    title_music::init(setup::documents_dir(), g_save_dir);
+#else
     title_music::init(exe_dir(), g_save_dir);
+#endif
 
     auto& S = settings::get();
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 1);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
@@ -526,8 +587,14 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
 #endif
+#ifdef HEMAN_IOS  // the window only shows the finished picture
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8); SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8); SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+#else
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (g_headless) { flags |= SDL_WINDOW_HIDDEN; S.fullscreen = false; S.vsync = false; S.window_w = 1280; S.window_h = 720; }
@@ -546,10 +613,13 @@ int main(int argc, char** argv) {
     g_gl = SDL_GL_CreateContext(g_window);
     if (!g_gl) fatal("SDL_GL_CreateContext: %s", SDL_GetError());
     SDL_GL_SetSwapInterval(S.vsync ? 1 : 0);
-#ifdef __ANDROID__
-    // the window is a little smaller until Android has hidden its bars; the game keeps the size it starts with
+#ifdef HEMAN_MOBILE
+    // the window is a little smaller until Android has hidden its bars, and upright until iOS has turned it; the game keeps the size it starts with
     if (const SDL_DisplayMode* dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())) {
         int full = std::max(dm->w, dm->h) * std::min(dm->w, dm->h), w = 0, h = 0;
+#ifdef HEMAN_IOS
+        full = 0;  // SDL gives the screen in points there: only wait for it to lie on its side
+#endif
         for (int i = 0; i < 150; i++) {
             SDL_PumpEvents();
             SDL_GetWindowSizeInPixels(g_window, &w, &h);
@@ -566,6 +636,20 @@ int main(int argc, char** argv) {
 
     if (!mem::init()) fatal("could not reserve guest address space");
     cpu::init();
+#ifdef HEMAN_IOS
+    if (self_test) {
+        SDL_GL_MakeCurrent(g_window, g_gl);
+        cpu::attach_thread("test");
+        // add r0, r0, r1; mul r0, r0, r1; bx lr
+        u32 code = mem::static_alloc(12, 8);
+        mem::w32(code, 0xE0800001); mem::w32(code + 4, 0xE0000190); mem::w32(code + 8, 0xE12FFF1E);
+        u32 r = cpu::call(code, {4, 3});
+        bool pic = present::self_test();
+        log_info("self-test: translator %u, picture %s: %s", r, pic ? "ok" : "bad", r == 21 && pic ? "PASSED" : "FAILED");
+        for (int i = 0; i < 400; i++) { SDL_PumpEvents(); SDL_Delay(20); }
+        std::_Exit(r == 21 && pic ? 0 : 1);
+    }
+#endif
     jni::init_all();
     if (!elf::load(lib)) fatal("failed to load %s", lib.c_str());
     gamepad::init();
@@ -578,13 +662,13 @@ int main(int argc, char** argv) {
     activity::on_input_queue_created();
     activity::on_window_created();
     activity::on_focus(true);
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     SDL_AddEventWatch(app_event, nullptr);
 #endif
 
     while (!g_quit && !activity::finished()) {
         SDL_Event ev;
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
         // SDL's own wait keeps a whole core busy here
         platform::audio_watch();
         if (!SDL_PollEvent(&ev)) { gamepad::poll_host(); SDL_Delay(3); continue; }
@@ -613,7 +697,7 @@ int main(int argc, char** argv) {
             case SDL_EVENT_MOUSE_MOTION:
                 if (g_mouse_down) push_touch(2, ev.motion.x, ev.motion.y);
                 break;
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
             case SDL_EVENT_FINGER_DOWN:
             case SDL_EVENT_FINGER_MOTION:
             case SDL_EVENT_FINGER_UP:
@@ -636,7 +720,7 @@ int main(int argc, char** argv) {
                     settings::save(settings_path);
                     break;
                 }
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
                 if (ev.key.scancode == SDL_SCANCODE_AC_BACK) {
                     // on the Controls screen Back works like Esc; its release must not reach the game either
                     if (!controls::on_key(SDL_SCANCODE_ESCAPE, true, ev.key.repeat) && !ev.key.repeat) push_key(4, true);
@@ -648,7 +732,7 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_KEY_UP:
                 if (g_promo) break;
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
                 if (ev.key.scancode == SDL_SCANCODE_AC_BACK) { if (!controls::on_key(SDL_SCANCODE_ESCAPE, false, false)) push_key(4, false); break; }
 #endif
                 if (controls::on_key(ev.key.scancode, false, false)) break;
@@ -663,7 +747,7 @@ int main(int argc, char** argv) {
                 if (controls::on_sdl_event(ev)) break;
                 gamepad::on_sdl_event(ev);
                 break;
-#ifndef __ANDROID__
+#ifndef HEMAN_MOBILE
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 platform::audio_pause(true);
                 break;
@@ -682,7 +766,7 @@ int main(int argc, char** argv) {
         if (!S.fullscreen) { S.window_w = w; S.window_h = h; }
         settings::save(settings_path);
     }
-#ifdef __ANDROID__
+#ifdef HEMAN_MOBILE
     if (!g_in_background)
 #endif
     activity::on_pause();  // lets the game save

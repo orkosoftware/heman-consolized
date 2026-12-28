@@ -1,0 +1,70 @@
+# Builds the iOS app (unsigned: the player's own sideloading tool signs it) and tries it on a simulated iPhone.
+# It holds none of the game's files, so the simulator only checks the setup screen, the graphics and the translator.
+name: iOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-test]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [iphoneos, iphonesimulator]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch SDL and stb
+        run: |
+          mkdir -p external/stb
+          git clone --quiet --depth 1 --branch release-3.4.20 https://github.com/libsdl-org/SDL.git external/SDL
+          test "$(git -C external/SDL rev-parse HEAD)" = f00dc919ca35b9756316e86c4777392de442f9b2
+          for f in stb_image.h stb_image_write.h; do
+            curl -sSfL -o external/stb/$f https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/$f
+          done
+      - name: Build
+        shell: bash  # stops when a command in a pipe fails
+        run: |
+          # the errors also go on the build's public page
+          report() { grep -hE "error:|Undefined symbol|symbol\(s\) not found" build.log | sort -u | head -10 | sed "s|$PWD/||g; s/^/::error::/"; }
+          trap report ERR
+          cmake -S ios -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=${{ matrix.sdk }} \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DHEMAN_BUILD=${{ github.run_number }} 2>&1 | tee build.log
+          cmake --build build-ios --config Release --target heman -- -quiet CODE_SIGNING_ALLOWED=NO 2>&1 | tee -a build.log
+          APP=$(find build-ios -name HeManConsolized.app -type d | head -1)
+          mkdir -p out/Payload && cp -R "$APP" out/Payload/
+          lipo -info out/Payload/HeManConsolized.app/HeManConsolized
+          cd out && zip -qr HeMan-Consolized-iOS-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        if: matrix.sdk == 'iphoneos'
+        with:
+          name: HeMan-Consolized-iOS-unsigned
+          path: out/HeMan-Consolized-iOS-unsigned.ipa
+      - name: Try it on a simulated iPhone
+        if: matrix.sdk == 'iphonesimulator'
+        run: |
+          ID=com.orkosoftware.hemanconsolized
+          DEV=$(xcrun simctl list devices available | grep -m1 'iPhone' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$DEV" -b
+          codesign --force --sign - out/Payload/HeManConsolized.app
+          xcrun simctl install "$DEV" out/Payload/HeManConsolized.app
+          mkdir -p shots
+          xcrun simctl launch "$DEV" $ID
+          sleep 12; xcrun simctl io "$DEV" screenshot shots/setup.png
+          xcrun simctl terminate "$DEV" $ID || true
+          xcrun simctl launch "$DEV" $ID --self-test
+          sleep 9; xcrun simctl io "$DEV" screenshot shots/self-test.png
+          sleep 8
+          DATA=$(xcrun simctl get_app_container "$DEV" $ID data)
+          cp "$DATA"/Documents/*.log shots/ || true
+          cat shots/heman.log
+          grep -E 'self-test|CRASH|FATAL|fatal' shots/heman.log | head -8 | sed 's/^/::notice::/' || true
+          grep -q 'self-test: .*PASSED' shots/heman.log
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'iphonesimulator'
+        with:
+          name: simulator-pictures
+          path: shots

@@ -152,9 +152,58 @@ public class SetupActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] names, int[] got) {
-        if (code != 1 || got.length == 0) return;
-        if (got[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) saveForWindows();
-        else complain("Android needs your permission to save to the Download folder.");
+        if (got.length == 0) return;
+        boolean yes = got[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (code == 1) {
+            if (yes) saveForWindows();
+            else complain("Android needs your permission to save to the Download folder.");
+        } else if (code == READ_ORIGINAL) {
+            if (yes) originalData(false);
+            else note[OBB].setText(ASK_DATA);
+        } else if (code >= READ_FILES) {
+            if (yes) lookInDownload(code - READ_FILES);
+            else say(code - READ_FILES, false, "Allow storage access so setup can look for the file");
+        }
+    }
+
+    // Up to Android 10 an app that may read storage can read the original's data and the Download folder by itself.
+    static final int READ_ORIGINAL = 2, READ_FILES = 10;
+    static final String ASK_DATA = "Tap Choose, then the main.103 file";
+    static boolean storageReadable() { return Build.VERSION.SDK_INT <= 29; }
+
+    /** True when storage can be read now; otherwise asks the player, and the answer comes back with this code. */
+    boolean mayRead(int code) {
+        String[] p = {android.Manifest.permission.READ_EXTERNAL_STORAGE};
+        if (checkSelfPermission(p[0]) == android.content.pm.PackageManager.PERMISSION_GRANTED) return true;
+        requestPermissions(p, code);
+        return false;
+    }
+
+    /** Takes the installed original's data if this device lets us read it, asking for storage access where that helps. */
+    void originalData(boolean ask) {
+        final File obb = originalObb(original);
+        if (obb.canRead()) take(OBB, "from the game on this device", obb.length(), () -> new FileInputStream(obb), "");
+        else if (!ask || !storageReadable() || mayRead(READ_ORIGINAL)) note[OBB].setText(ASK_DATA);
+    }
+
+    /** For devices with no file chooser, such as TV boxes: takes the file from the original game or the Download folder. */
+    void lookInDownload(int kind) {
+        if (kind == OBB && original != null && originalObb(original).canRead()) { originalData(false); return; }
+        File[] all = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).listFiles();
+        if (all != null) for (final File f : all) {
+            String n = f.getName().toLowerCase(java.util.Locale.ROOT), ext = n.substring(n.lastIndexOf('.') + 1);
+            boolean fits;
+            if (kind == OBB) fits = n.startsWith("main.103") && ext.equals("obb");
+            else if (kind == SONG) fits = n.startsWith("alt_title_theme.") && java.util.Arrays.asList(SONG_TYPES).contains(ext);
+            else {
+                android.content.pm.PackageInfo i = ext.equals("apk") ? getPackageManager().getPackageArchiveInfo(f.getPath(), 0) : null;
+                fits = i != null && java.util.Arrays.asList(ORIGINALS).contains(i.packageName);
+            }
+            if (fits && f.canRead()) { take(kind, f.getName(), f.length(), () -> new FileInputStream(f), ext); return; }
+        }
+        say(kind, false, kind == APK ? "Put the He-Man 1.0.3 APK in the Download folder, then press Choose"
+                : kind == OBB ? "Put the main.103 .obb file in the Download folder, then press Choose"
+                : "Name your song alt_title_theme.mp3, put it in the Download folder, then press Choose");
     }
 
     /** Copies one file into the Download folder, in place of one saved earlier; null when it worked, else the message. */
@@ -218,10 +267,7 @@ public class SetupActivity extends Activity {
                     say(APK, true, m + "  -  from the game on this device");
                     refresh();
                     choose[OBB].requestFocus();
-                    // Up to Android 10 the data may be readable too. Later versions want the player to pick it.
-                    final File obb = originalObb(p);
-                    if (obb.canRead()) take(OBB, "from the game on this device", obb.length(), () -> new FileInputStream(obb), "");
-                    else note[OBB].setText("Tap Choose, then the main.103 file");
+                    originalData(true);
                 });
             }).start();
             return;
@@ -393,9 +439,15 @@ public class SetupActivity extends Activity {
                 "com.android.externalstorage.documents", "primary:Android/obb/" + original));
         try {
             startActivityForResult(i, kind);
-        } catch (android.content.ActivityNotFoundException e) {
-            say(kind, false, "This device has no file chooser. Install its Files app.");
-        }
+            return;
+        } catch (android.content.ActivityNotFoundException e) { /* a file manager may still offer to pick one */ }
+        i.setAction(Intent.ACTION_GET_CONTENT);
+        try {
+            startActivityForResult(i, kind);
+            return;
+        } catch (android.content.ActivityNotFoundException e) { /* no chooser at all */ }
+        if (!storageReadable()) say(kind, false, "This device has no file chooser. Install a file manager app and try again.");
+        else if (mayRead(READ_FILES + kind)) lookInDownload(kind);
     }
 
     String nameOf(Uri u) {

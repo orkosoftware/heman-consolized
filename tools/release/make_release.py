@@ -41,6 +41,7 @@ SOURCE = [
     # not the pictures in android/res: they are drawn from the game's art
     "android/build_apk.py", "android/CMakeLists.txt", "android/AndroidManifest.xml",
     "android/java/com/orkosoftware/hemanconsolized/*.java", "android/res/*/*.xml",
+    "ios/*.mm", "ios/*.txt", "ios/*.in", "ios/*.py", "ios/*.md", ".github/workflows/ios.yml", "tools/i686.cmake", "tools/test/*.cpp",
 ]
 DISCORD = "https://discord.gg/2yk88JfcT9"  # goes in every README and changelog
 GITIGNORE = "/external/\n/build*/\n/android/build-*/\n/android/out*/\n/android/local_paths.txt\n*.keystore\n/android/res/**/*.png\n/sdk/\n/gameroot/\n/game/\n/release/\n__pycache__/\n*.obb\n*.apk\n*.so\n"
@@ -48,20 +49,11 @@ GITIGNORE = "/external/\n/build*/\n/android/build-*/\n/android/out*/\n/android/l
 LICENSES = [  # (file in the zip, source)
     ("SDL3.txt", os.path.join(EXT, "SDL", "LICENSE.txt")),
     ("zlib.txt", os.path.join(EXT, "zlib", "LICENSE")),
-    ("dynarmic.txt", os.path.join(EXT, "dynarmic", "LICENSE.txt")),
-    ("fmt.txt", os.path.join(EXT, "dynarmic", "externals", "fmt", "LICENSE")),
-    ("mcl.txt", os.path.join(EXT, "dynarmic", "externals", "mcl", "LICENSE")),
-    ("zydis.txt", os.path.join(EXT, "dynarmic", "externals", "zydis", "LICENSE")),
-    ("zycore.txt", os.path.join(EXT, "dynarmic", "externals", "zycore", "LICENSE")),
-    ("xbyak.txt", os.path.join(EXT, "dynarmic", "externals", "xbyak", "COPYRIGHT")),
-    ("robin-map.txt", os.path.join(EXT, "dynarmic", "externals", "robin-map", "LICENSE")),
-    ("boost.txt", os.path.join(PORT, "tools", "release", "licenses", "boost.txt")),
     ("dejavu-fonts.txt", os.path.join(PORT, "tools", "release", "licenses", "dejavu-fonts.txt")),
     ("llvm-mingw.txt", os.path.join(PORT, "tools", "release", "licenses", "llvm-mingw.txt")),
 ]
 NOTICE = """heman-consolized.exe is built with LLVM-MinGW and includes its runtime libraries (llvm-mingw.txt).
-It includes dynarmic (dynarmic.txt) with fmt, mcl, xbyak, Zydis, Zycore and robin-map, header parts of Boost
-(boost.txt), zlib (zlib.txt) and stb_image / stb_image_write by Sean Barrett (public domain).
+It includes zlib (zlib.txt) and stb_image / stb_image_write by Sean Barrett (public domain).
 SDL3.dll is SDL 3 (SDL3.txt).
 The words on Orko's sign are drawn with DejaVu Sans Condensed Bold (dejavu-fonts.txt).
 """
@@ -87,7 +79,7 @@ def sh():
 def build(build_dir, icon):
     run(["cmake", "-S", PORT, "-B", build_dir, "-G", "Ninja", "-DCMAKE_C_COMPILER=clang",
          "-DCMAKE_CXX_COMPILER=clang++", "-DCMAKE_BUILD_TYPE=Release", "-DHEMAN_RELEASE=ON",
-         "-DHEMAN_COPY_TO_GAMEROOT=OFF", "-DHEMAN_ICON=" + icon.replace("\\", "/")])
+         "-DHEMAN_COPY_TO_GAMEROOT=OFF", "-DHEMAN_ARM_CORE=ON", "-DHEMAN_ICON=" + icon.replace("\\", "/")])
     run(["cmake", "--build", build_dir, "--clean-first"])
 
 
@@ -112,6 +104,8 @@ def private_names():
     if os.path.exists(extra):
         names.update(l.strip() for l in open(extra, encoding="utf-8") if l.strip())
     names.discard("")
+    names -= {"orkosoftware", "users", "noreply", "github"}  # the public identity the project is published under
+    names = {n for n in names if not n.endswith("+orkosoftware@users.noreply.github.com")}
     return sorted(n for n in names if len(n) >= 4)
 
 

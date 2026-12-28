@@ -36,7 +36,9 @@ fi
 
 CC_OPTS="-G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release"
 
-if [ ! -f build-dynarmic/src/dynarmic/libdynarmic.a ]; then
+# The Windows program doesn't use dynarmic unless asked to with -DHEMAN_ARM_CORE=OFF (the Android build makes its own copy).
+case " $* " in *HEMAN_ARM_CORE=OFF*) WANT_DYNARMIC=1 ;; *) WANT_DYNARMIC= ;; esac
+if [ -n "$WANT_DYNARMIC" ] && [ ! -f build-dynarmic/src/dynarmic/libdynarmic.a ]; then
     cmake -S "$EXT/dynarmic" -B build-dynarmic $CC_OPTS \
         -DDYNARMIC_FRONTENDS=A32 -DDYNARMIC_TESTS=OFF -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON \
         -DBoost_INCLUDE_DIR="$EXT/boost_1_86_0" \

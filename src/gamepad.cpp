@@ -994,7 +994,9 @@ static void hook_options_title_music(Ctx& c) {
         log_info("[title] title music: %s", title_music::enabled() ? "cartoon" : "original");
     } else {
         static u32 text = [] {
-#ifdef __ANDROID__
+#ifdef HEMAN_IOS
+            const char* m = "To use the cartoon theme, open the Files app, find the He-Man folder, put your own copy of the song there and name it alt_title_theme.mp3.";
+#elif defined(__ANDROID__)
             const char* m = "To use the cartoon theme, hold the game's icon on the home screen, tap Game files and choose your own copy of the song.";
 #else
             const char* m = "To use the cartoon theme, put your own copy of the song next to heman-consolized.exe and name it alt_title_theme.mp3.";

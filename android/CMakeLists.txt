@@ -1,6 +1,6 @@
 # libmain.so for the Android app. Built by android/build_apk.py with the NDK.
 cmake_minimum_required(VERSION 3.20)
-project(heman_android VERSION 0.9.3 LANGUAGES C CXX)
+project(heman_android VERSION 0.9.4 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(PORT ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -16,6 +16,10 @@ configure_file(${PORT}/src/version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/ve
 target_include_directories(main PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${EXT}/stb ${EXT}/SDL/include ${EXT}/boost_1_86_0
     ${EXT}/dynarmic/src ${EXT}/dynarmic/externals/mcl/include ${EXT}/dynarmic/externals/fmt/include)
 option(HEMAN_RELEASE "build for a public release" OFF)
+option(HEMAN_ARM_CORE "run the game on our own ARM processor instead of dynarmic" OFF)
+if(HEMAN_ARM_CORE)
+    target_compile_definitions(main PRIVATE HEMAN_ARM_CORE)
+endif()
 if(HEMAN_RELEASE)
     target_compile_definitions(main PRIVATE HEMAN_RELEASE)
     target_compile_options(main PRIVATE -ffile-prefix-map=${PORT}=heman)

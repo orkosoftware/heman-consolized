@@ -220,8 +220,10 @@ struct Window {
         g.FillPath(&b, &p);
         g.DrawPath(&pen, &p);
     }
+    // Windows XP has neither this font nor any with the tick and cross
+    static bool new_fonts() { static const bool y = !getenv("HEMAN_OLD_FONTS") && FontFamily(L"Segoe UI").IsAvailable(); return y; }
     static void text(Graphics& g, const std::string& s, RectF r, float size, bool bold, Color c, StringAlignment a = StringAlignmentNear, bool wrap = false) {
-        Font f(L"Segoe UI", size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
+        Font f(new_fonts() ? L"Segoe UI" : L"Tahoma", size, bold ? FontStyleBold : FontStyleRegular, UnitPixel);
         StringFormat sf(wrap ? 0 : StringFormatFlagsNoWrap);
         sf.SetTrimming(StringTrimmingEllipsisCharacter);
         sf.SetAlignment(a);
@@ -241,7 +243,7 @@ struct Window {
             return;
         }
         bool good = row.tone == GOOD;
-        text(g, (good ? "\xE2\x9C\x93  " : "\xE2\x9C\x97  ") + row.note, RectF(x, y, w, 22), 14, !good, good ? Color(255, 120, 230, 150) : Color(255, 255, 128, 118));
+        text(g, (!new_fonts() ? "" : good ? "\xE2\x9C\x93  " : "\xE2\x9C\x97  ") + row.note, RectF(x, y, w, 22), 14, !good, good ? Color(255, 120, 230, 150) : Color(255, 255, 128, 118));
         text(g, file_name(row.path), RectF(x, y + 21, w, 20), 12, false, Color(255, 138, 152, 184));
     }
     // green while there is something to choose, grey once it is chosen
@@ -483,7 +485,7 @@ bool first_start(const std::string& game_dir) {
     w->exe_dir = b ? b : "./";
     return w->run();
 }
-#else
+#elif !defined(HEMAN_IOS)  // iOS: ios/setup_ios.mm
 bool first_start(const std::string&) { return false; }
 #endif
 }  // namespace setup

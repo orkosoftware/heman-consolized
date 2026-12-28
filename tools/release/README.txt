@@ -73,6 +73,10 @@ SAVES AND SETTINGS
 
 Saved games and settings.ini are in %APPDATA%\HeManPort\HeMan
 (window size, fullscreen, render scale, texture smoothing, V-Sync, volume).
+If something goes wrong, heman.log in the same folder says more; please send it with your report.
+
+Black screen on a laptop with two graphics chips? The game asks for the faster one by itself. If it is
+still black, choose the fast chip for heman-consolized.exe in the NVIDIA or AMD control panel.
 
 The original's in-app purchases, ads, Facebook and leaderboards don't exist in this port.
 The two extras that only real money bought are earned instead: finish the game with He-Man

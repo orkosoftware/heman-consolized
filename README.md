@@ -19,7 +19,8 @@ It was written with AI assistance (Claude).
 
 - One of these:
   - **Windows** 10 or 11, 64-bit, with OpenGL 2.1 or later (any graphics driver from the last ten years)
-  - **Android** 8 or later on a 64-bit ARM (arm64) device. Built-in controls or a connected controller are recommended:
+  - **Android** 8 or later on an ARM device: the normal version for 64-bit (arm64) devices, which is most of them, or the 32-bit one
+    for older phones, TV boxes and projectors. Built-in controls or a connected controller are recommended:
     the original's taps and swipes work, but there are no on-screen buttons and the instructions show controller buttons.
 - Your own copy of the Android game, **version 1.0.3**, as two files:
   - the game's APK
@@ -63,7 +64,8 @@ After that, `heman-consolized.exe` starts the game straight away, and you can de
 
 ## Install on Android
 
-1. Download the `.apk` from the [Releases](../../releases/latest) page on the device and open it. Android asks you to
+1. Download the `.apk` from the [Releases](../../releases/latest) page on the device and open it. Take the one without `32bit` in
+   its name first; if the device won't install it, try the `32bit` one. Android asks you to
    allow installing from your browser or file manager the first time.
    Samsung's Auto Blocker setting, if it is on, stops every app from outside the app stores.
 2. Open **He-Man Consolized**. The first time, a setup screen opens. If the original game (version 1.0.3) is installed on the
@@ -122,7 +124,7 @@ Menus always use A and B. On Android the page also works by touch. (On Windows t
 - The original's in-app purchase store, ads, Facebook and leaderboard features don't exist in this port. The two
   extras that only real money bought are earned instead: finish the game with He-Man to unlock the Lore Finder,
   and with She-Ra to unlock the Gem Doubler.
-- On Windows, saved games and `settings.ini` are in `%APPDATA%\HeManPort\HeMan`. Settings: window size, fullscreen,
+- On Windows, saved games, `settings.ini` and `heman.log` (send that one with a bug report) are in `%APPDATA%\HeManPort\HeMan`. Settings: window size, fullscreen,
   render scale, texture smoothing, V-Sync and volume.
 
 ## Building from source
@@ -133,8 +135,8 @@ You need Git for Windows, LLVM-MinGW, CMake and Ninja. In Git Bash:
 sh tools/build.sh
 ```
 
-That fetches dynarmic, SDL 3, zlib, the Boost headers and stb at the versions the releases use, builds them, and
-builds `build/heman-consolized.exe`. Run it with `--root <folder>` pointing at an installed `game` folder, or let it set one
+That fetches dynarmic, SDL 3, zlib, the Boost headers and stb at the versions the releases use, builds what the Windows
+version needs (dynarmic and Boost are for the Android app), and builds `build/heman-consolized.exe`. Run it with `--root <folder>` pointing at an installed `game` folder, or let it set one
 up on first start.
 
 `tools/make_text_art.sh` remakes the lettering drawn on Orko's sign; `tools/release/make_release.py` builds a
@@ -144,7 +146,7 @@ release kit.
 
 `python -I android/build_apk.py` builds the app without Gradle, on Windows. Run `tools/build.sh` first, since it fetches the
 libraries. You need a JDK (17 or later) and an Android SDK with platform 34, build-tools 34.0.0 and NDK 27.2.12479018; set
-`ANDROID_JDK` and `ANDROID_SDK` to their folders. The icon and logo in the released app are drawn from the game's art, so
+`ANDROID_JDK` and `ANDROID_SDK` to their folders. Add `--arm32` for the 32-bit version. The icon and logo in the released app are drawn from the game's art, so
 they aren't in this repository: a build from source gets plain ones.
 
 Third-party licences are in the `licenses` folder of the Windows zip, and in `assets/licenses` inside the `.apk`.
