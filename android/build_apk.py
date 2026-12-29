@@ -15,9 +15,9 @@ if not SDK or not JDK: sys.exit('set ANDROID_SDK and ANDROID_JDK to their folder
 NDK, BT, JAR = SDK + '/ndk/27.2.12479018', SDK + '/build-tools/34.0.0', SDK + '/platforms/android-34/android.jar'
 REL = '--release' in sys.argv or '--preview' in sys.argv
 ARM32 = '--arm32' in sys.argv
-VERSION, CODE = '0.9.4', '908'
+VERSION, CODE = '0.9.5', '909'
 PREVIEW = '--preview' in sys.argv  # for testers: signed like a release, installs over the last release, in its own folder
-if PREVIEW: VERSION, CODE = '0.9.5-preview1', '909'
+if PREVIEW: VERSION, CODE = '0.9.6-preview1', '910'
 ABI, SUF = ('armeabi-v7a', '32') if ARM32 else ('arm64-v8a', '')
 OWN = '--own-core' in sys.argv
 if OWN: SUF = 'core'

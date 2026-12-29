@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(heman_port VERSION 0.9.4 LANGUAGES C CXX RC)
+project(heman_port VERSION 0.9.5 LANGUAGES C CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 

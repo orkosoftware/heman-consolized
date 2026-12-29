@@ -1,7 +1,7 @@
 # The iOS app, built on a Mac (or GitHub's, see .github/workflows/ios.yml). It uses our own ARM processor (src/arm_core.h):
 # iOS does not let an app make code while it runs, which dynarmic needs.
 cmake_minimum_required(VERSION 3.24)
-project(heman_ios VERSION 0.9.4 LANGUAGES C CXX OBJC OBJCXX)
+project(heman_ios VERSION 0.9.5 LANGUAGES C CXX OBJC OBJCXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OBJCXX_STANDARD 20)

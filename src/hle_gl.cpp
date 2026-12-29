@@ -471,13 +471,14 @@ HLE(glRenderbufferStorageOES) { trace("glRenderbufferStorageOES", c); if (!g_loa
 // ---------------------------------------------------------------- presentation
 // The game renders into an offscreen framebuffer of fixed size; on swap it is drawn (filtered, aspect-preserving)
 // to the window: a blit on desktop, a textured quad on OpenGL ES 1.1 (Android).
-#ifdef HEMAN_MOBILE
 #include "gles_overlay.h"
 #define OV_COLOR ov::color
-#define GEN_MIPMAP "glGenerateMipmapOES"
+#ifdef HEMAN_MOBILE
+#define GEN_MIP_PROC (void(APIENTRY*)(GLenum))platform::gl_proc("glGenerateMipmapOES")
+#define HAVE_MIPS genMip
 #else
-#define OV_COLOR p_glColor4f
-#define GEN_MIPMAP "glGenerateMipmap"
+#define GEN_MIP_PROC (void(APIENTRY*)(GLenum))nullptr  // own_picture makes them
+#define HAVE_MIPS true
 #endif
 #include <SDL3/SDL.h>
 static SDL_Window* g_win = nullptr;
@@ -510,6 +511,24 @@ static void own_picture(int w, int h, const unsigned char* rgba, void(APIENTRY* 
     p_glTexImage2D(0x0DE1, 0, 0x1908, W, H, 0, 0x1908, 0x1401, big.data());
 #else
     p_glTexImage2D(0x0DE1, 0, 0x1908, w, h, 0, 0x1908, 0x1401, rgba);
+#endif
+#ifndef HEMAN_MOBILE
+    // the smaller copies are made here rather than by the driver
+    std::vector<unsigned char> from(rgba, rgba + (size_t)w * h * 4), to;
+    for (int level = 1; w > 1 || h > 1; level++) {
+        int W = std::max(1, w / 2), H = std::max(1, h / 2);
+        to.resize((size_t)W * H * 4);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) {
+                int x0 = std::min(x * 2, w - 1), x1 = std::min(x * 2 + 1, w - 1), y0 = std::min(y * 2, h - 1), y1 = std::min(y * 2 + 1, h - 1);
+                for (int k = 0; k < 4; k++) {
+                    auto at = [&](int i, int j) { return (int)from[((size_t)j * w + i) * 4 + k]; };
+                    to[((size_t)y * W + x) * 4 + k] = (unsigned char)((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4);
+                }
+            }
+        p_glTexImage2D(0x0DE1, level, 0x1908, W, H, 0, 0x1908, 0x1401, to.data());
+        from.swap(to); w = W; h = H;
+    }
 #endif
     if (genMip) genMip(0x0DE1);
 }
@@ -599,42 +618,30 @@ static void letterbox(int ww, int wh, int* x, int* y, int* w, int* h) {
 }
 #ifndef HEMAN_MOBILE
 // For drivers that cannot copy between framebuffers: the finished picture as a textured rectangle.
-static void draw_picture(int ww, int wh, int x, int y, int w, int h, bool smooth) {
-    using V = void(APIENTRY*)();
-    static auto pushA = (void(APIENTRY*)(GLbitfield))platform::gl_proc("glPushAttrib");
-    static auto popA = (V)platform::gl_proc("glPopAttrib");
-    static auto ortho = (void(APIENTRY*)(double, double, double, double, double, double))platform::gl_proc("glOrtho");
-    static auto begin = (void(APIENTRY*)(GLenum))platform::gl_proc("glBegin");
-    static auto end = (V)platform::gl_proc("glEnd");
-    static auto uv = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
-    static auto vtx = (void(APIENTRY*)(float, float))platform::gl_proc("glVertex2f");
-    static auto env = (void(APIENTRY*)(GLenum, GLenum, GLint))platform::gl_proc("glTexEnvi");
-    static auto unit = (void(APIENTRY*)(GLenum))platform::gl_proc("glActiveTexture");
-    pushA(0xFFFFF);
-    if (unit) unit(0x84C0);
+static void draw_picture(int ww, int wh, int x, int y, int w, int h, bool smooth) {  // between ov::save and restore
     p_glViewport(0, 0, ww, wh);
-    for (GLenum off : {0x0C11, 0x0BE2, 0x0BC0, 0x0B71, 0x0B90, 0x0B44, 0x0B50, 0x0B60}) p_glDisable(off);
     p_glMatrixMode(0x1701); p_glPushMatrix(); p_glLoadIdentity();
-    ortho(0, ww, 0, wh, -1, 1);
+    ov::p_orthof(0, (float)ww, 0, (float)wh, -1, 1);
     p_glMatrixMode(0x1702); p_glPushMatrix(); p_glLoadIdentity();
     p_glMatrixMode(0x1700); p_glPushMatrix(); p_glLoadIdentity();
     p_glEnable(0x0DE1);
     p_glBindTexture(0x0DE1, g_fbo_color);
     p_glTexParameteri(0x0DE1, 0x2800, smooth ? 0x2601 : 0x2600); p_glTexParameteri(0x0DE1, 0x2801, smooth ? 0x2601 : 0x2600);
-    env(0x2300, 0x2200, 0x1E01);  // the texture as it is
-    begin(0x0007);
-    uv(0, 0); vtx((float)x, (float)y); uv(1, 0); vtx((float)(x + w), (float)y);
-    uv(1, 1); vtx((float)(x + w), (float)(y + h)); uv(0, 1); vtx((float)x, (float)(y + h));
-    end();
+    ov::color(1, 1, 1, 1);
+    ov::begin(0x0007);
+    ov::texcoord(0, 0); ov::vertex((float)x, (float)y); ov::texcoord(1, 0); ov::vertex((float)(x + w), (float)y);
+    ov::texcoord(1, 1); ov::vertex((float)(x + w), (float)(y + h)); ov::texcoord(0, 1); ov::vertex((float)x, (float)(y + h));
+    ov::end();
+    p_glDisable(0x0DE1);
     p_glMatrixMode(0x1700); p_glPopMatrix();
     p_glMatrixMode(0x1702); p_glPopMatrix();
     p_glMatrixMode(0x1701); p_glPopMatrix();
-    popA();
 }
 #endif
 std::vector<int> g_shot_frames;
 int g_shot_every = 0;
 static int g_frame = 0;
+static int g_first_prompt = 0;  // the frame our own drawing began
 static s64 g_fps_t0 = 0;
 static void save_bmp(const std::string& path, int w, int h, const std::vector<u8>& rgba) {
     FILE* f = fopen(path.c_str(), "wb");
@@ -658,19 +665,15 @@ using GlVU = void(APIENTRY*)(GLuint);
 using GlVtx = void(APIENTRY*)(float, float);
 static void draw_controls(const controls::View& cv, float bx, float by, float sx, float sy, float ow, float oh,
                           GlVU begin, GlV end, GlVtx vtx) {
-#ifdef HEMAN_MOBILE
     const auto texCoord = ov::texcoord;
-#else
-    static auto texCoord = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
-#endif
-    static auto genMip = (void(APIENTRY*)(GLenum))platform::gl_proc(GEN_MIPMAP);
+    static auto genMip = GEN_MIP_PROC;
     static GLuint text_tex[ui_text::COUNT], pill_all[glyphs::STYLES][glyphs::COUNT], round_all[glyphs::STYLES][glyphs::COUNT];
     const int style = bindings::style();
     GLuint *pill_tex = pill_all[style], *round_tex = round_all[style];
     auto make = [&](GLuint& t, int w, int h, const unsigned char* rgba) {
         p_glGenTextures(1, &t);
         p_glBindTexture(0x0DE1, t);
-        p_glTexParameteri(0x0DE1, 0x2801, genMip ? 0x2703 : 0x2601);
+        p_glTexParameteri(0x0DE1, 0x2801, HAVE_MIPS ? 0x2703 : 0x2601);
         p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
         p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
         own_picture(w, h, rgba, genMip);
@@ -828,6 +831,7 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
     controls::View cv = controls::view();
     if (cv.open) nglyph = 0;
     if (!menu::g_focus_visible && !nglyph && !cv.open) return;
+    if (!g_first_prompt) g_first_prompt = g_frame;
     static float ow = 0, oh = 0;
     if (!ow) {
         u32 fw = elf::sym("_ZN10DeviceInfo22getOrientedScreenWidthEv"), fh = elf::sym("_ZN10DeviceInfo23getOrientedScreenHeightEv");
@@ -836,36 +840,13 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
         if (ow <= 0 || oh <= 0) { ow = 1136; oh = 639; }
         log_info("UI space %.0fx%.0f", ow, oh);
     }
-    using V = void(APIENTRY*)();
-    using VU = void(APIENTRY*)(GLuint);
-#ifdef HEMAN_MOBILE
     // the state is saved and restored around the whole final picture (present::swap)
     const auto begin = ov::begin; const auto end = ov::end; const auto vtx = ov::vertex;
-    auto ortho = [](double l, double r, double b, double t, double n, double f) { ov::p_orthof((float)l, (float)r, (float)b, (float)t, (float)n, (float)f); };
-    auto popClient = [] {}; auto popAttrib = [] {};
-#else
-    static auto pushAttrib = (VU)platform::gl_proc("glPushAttrib");
-    static auto popAttrib = (V)platform::gl_proc("glPopAttrib");
-    static auto pushClient = (VU)platform::gl_proc("glPushClientAttrib");
-    static auto popClient = (V)platform::gl_proc("glPopClientAttrib");
-    static auto ortho = (void(APIENTRY*)(double, double, double, double, double, double))platform::gl_proc("glOrtho");
-    static auto begin = (VU)platform::gl_proc("glBegin");
-    static auto end = (V)platform::gl_proc("glEnd");
-    static auto vtx = (void(APIENTRY*)(float, float))platform::gl_proc("glVertex2f");
-    static auto useProgram = (VU)platform::gl_proc("glUseProgram");
-    if (!pushAttrib || !begin) return;
-    pushAttrib(0x000FFFFF);
-    pushClient(0xFFFFFFFF);
-    if (useProgram) useProgram(0);
-#endif
     p_glMatrixMode(0x1701); p_glPushMatrix(); p_glLoadIdentity();
-    ortho(0, ww, wh, 0, -1, 1);
+    ov::p_orthof(0, (float)ww, (float)wh, 0, -1, 1);
     p_glMatrixMode(0x1700); p_glPushMatrix(); p_glLoadIdentity();
     p_glMatrixMode(0x1702); p_glPushMatrix(); p_glLoadIdentity();
     p_glViewport(0, 0, ww, wh);
-#ifndef HEMAN_MOBILE
-    for (int u = 0; u < 4; u++) { p_glActiveTexture(0x84C0 + u); p_glDisable(0x0DE1); }
-#endif
     p_glActiveTexture(0x84C0);
     p_glDisable(0x0B71); p_glDisable(0x0B44); p_glDisable(0x0BC0); p_glDisable(0x0C11); p_glDisable(0x0B50);
     p_glEnable(0x0BE2); p_glBlendFunc(0x0302, 0x0303);
@@ -876,17 +857,13 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
         static GLuint all[glyphs::STYLES][glyphs::COUNT + 1];
         const int style = bindings::style();
         GLuint* tex = all[style];
-        static auto genMip = (void(APIENTRY*)(GLenum))platform::gl_proc(GEN_MIPMAP);
-#ifdef HEMAN_MOBILE
+        static auto genMip = GEN_MIP_PROC;
         const auto texCoord = ov::texcoord;
-#else
-        static auto texCoord = (void(APIENTRY*)(float, float))platform::gl_proc("glTexCoord2f");
-#endif
         if (!tex[0]) {
             p_glGenTextures(glyphs::COUNT + 1, tex);
             for (int i = 0; i <= glyphs::COUNT; i++) {
                 p_glBindTexture(0x0DE1, tex[i]);
-                p_glTexParameteri(0x0DE1, 0x2801, genMip ? 0x2703 : 0x2601);  // MIN: LINEAR_MIPMAP_LINEAR
+                p_glTexParameteri(0x0DE1, 0x2801, HAVE_MIPS ? 0x2703 : 0x2601);  // MIN: LINEAR_MIPMAP_LINEAR
                 p_glTexParameteri(0x0DE1, 0x2800, 0x2601);
                 p_glTexParameteri(0x0DE1, 0x2802, 0x812F); p_glTexParameteri(0x0DE1, 0x2803, 0x812F);
                 own_picture(glyphs::SIZE, glyphs::SIZE, i < glyphs::COUNT ? glyphs::round(style, i) : quit_art::DATA, genMip);
@@ -948,49 +925,9 @@ static void draw_focus_overlay(int ww, int wh, int lx, int ly, int lw, int lh) {
     p_glMatrixMode(0x1702); p_glPopMatrix();
     p_glMatrixMode(0x1701); p_glPopMatrix();
     p_glMatrixMode(0x1700); p_glPopMatrix();
-    popClient();
-    popAttrib();
 }
 
 #ifndef HEMAN_MOBILE
-// The state our own drawing changes, put back one by one: not every driver's glPopAttrib restores all of it.
-struct StateKeeper {
-    static constexpr GLenum CAPS[] = {0x0B71, 0x0B44, 0x0BC0, 0x0C11, 0x0B50, 0x0BE2, 0x0B60, 0x0B90};
-    static constexpr int UNITS = 4;
-    GLboolean caps[8], tex_on[UNITS];
-    GLint unit, bind[UNITS], env[UNITS], src, dst, mode, view[4], shade;
-    GLfloat color[4];
-    void save() {
-        p_glGetIntegerv(0x84E0, &unit);
-        for (int i = 0; i < 8; i++) caps[i] = p_glIsEnabled(CAPS[i]);
-        for (int u = 0; u < UNITS; u++) {
-            p_glActiveTexture(0x84C0 + u);
-            tex_on[u] = p_glIsEnabled(0x0DE1);
-            p_glGetIntegerv(0x8069, &bind[u]);
-            p_glGetTexEnviv(0x2300, 0x2200, &env[u]);
-        }
-        p_glActiveTexture((GLenum)unit);
-        p_glGetIntegerv(0x0BE1, &src); p_glGetIntegerv(0x0BE0, &dst);
-        p_glGetIntegerv(0x0BA0, &mode); p_glGetIntegerv(0x0BA2, view); p_glGetIntegerv(0x0B54, &shade);
-        p_glGetFloatv(0x0B00, color);
-    }
-    void restore() {
-        for (int i = 0; i < 8; i++) caps[i] ? p_glEnable(CAPS[i]) : p_glDisable(CAPS[i]);
-        for (int u = 0; u < UNITS; u++) {
-            p_glActiveTexture(0x84C0 + u);
-            tex_on[u] ? p_glEnable(0x0DE1) : p_glDisable(0x0DE1);
-            p_glBindTexture(0x0DE1, (GLuint)bind[u]);
-            p_glTexEnvi(0x2300, 0x2200, env[u]);
-        }
-        p_glActiveTexture((GLenum)unit);
-        p_glBlendFunc((GLenum)src, (GLenum)dst);
-        p_glMatrixMode((GLenum)mode);
-        p_glViewport(view[0], view[1], view[2], view[3]);
-        static auto shadeModel = (void(APIENTRY*)(GLenum))platform::gl_proc("glShadeModel");
-        if (shadeModel) shadeModel((GLenum)shade);
-        p_glColor4f(color[0], color[1], color[2], color[3]);
-    }
-};
 // For heman.log: is the game's own picture black, and what does the driver say?
 static void gl_errors(const char* where) {
     static int said = 0;
@@ -1001,19 +938,26 @@ static void gl_errors(const char* where) {
     }
 }
 static void picture_check() {
-    if (g_frame != 200 && g_frame != 900 && g_frame != 1300 && g_frame % 1800) return;
+    const int since = g_first_prompt ? g_frame - g_first_prompt : 0;
+    if (g_frame != 200 && g_frame != 900 && g_frame != 1300 && since != 1 && since != 2 && since != 60 && g_frame % 1800) return;
     static auto readpx = (void(APIENTRY*)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*))platform::gl_proc("glReadPixels");
     static int said = 0;
-    if (!readpx || said++ >= 8) return;
+    if (!readpx || said++ >= 11) return;
     std::vector<u8> px((size_t)g_rw * g_rh * 4);
     p_glBindFramebuffer(0x8D40, g_fbo);
     GLenum st = p_glCheckFramebufferStatus(0x8D40);
+    gl_errors("before reading the picture");
     readpx(0, 0, g_rw, g_rh, 0x1908, 0x1401, px.data());
+    gl_errors("reading the picture");
     size_t lit = 0, n = px.size() / 4;
     for (size_t i = 0; i < n; i++) lit += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2] > 24;
     GLint err_prog = 0, depth = 0, samples = 0;
     p_glGetIntegerv(0x8B8D, &err_prog); p_glGetIntegerv(0x0D56, &depth); p_glGetIntegerv(0x80A9, &samples);
-    log_info("picture check: frame %d, %d%% drawn, buffer %x, game buffer %u, program %d, depth %d, samples %d", g_frame, (int)(lit * 100 / n), st, g_game_fbo, err_prog, depth, samples);
+    GLint vao = 0, pack = 0, unpack = 0, rd = 0;
+    p_glGetIntegerv(0x85B5, &vao); p_glGetIntegerv(0x88ED, &pack); p_glGetIntegerv(0x88EF, &unpack); p_glGetIntegerv(0x8CAA, &rd);
+    log_info("picture check: frame %d (%d after the first prompt), %d%% drawn, buffer %x, game buffer %u, program %d, depth %d, samples %d, vao %d, pack %d, unpack %d, read %d",
+             g_frame, since, (int)(lit * 100 / n), st, g_game_fbo, err_prog, depth, samples, vao, pack, unpack, rd);
+    gl_errors("asking the driver");
     if (lit * 100 / n < 2 && g_frame > 1000) {
         std::string s;
         for (GLenum cap : {0x0DE1, 0x0BE2, 0x0B71, 0x0BC0, 0x0C11, 0x0B44, 0x0B50, 0x0B60, 0x0B90, 0x8074, 0x8078, 0x8076, 0x8DB9, 0x8620}) {
@@ -1139,6 +1083,7 @@ void present::swap() {
     picture_check();
     GLboolean sc = p_glIsEnabled(0x0C11);
     if (sc) p_glDisable(0x0C11);
+    ov::save();
     if (p_glBlitFramebuffer) {
         p_glBindFramebuffer(0x8CA8, g_fbo);   // READ
         p_glBindFramebuffer(0x8CA9, 0);       // DRAW
@@ -1157,11 +1102,9 @@ void present::swap() {
     draw_focus_overlay(ww, wh, x, y, w, h);
 #else
     gl_errors("picture to window");
-    static StateKeeper keep;
-    keep.save();
-    gl_errors("state");
     draw_focus_overlay(ww, wh, x, y, w, h);
-    keep.restore();
+    gl_errors("drawing prompts");
+    ov::restore();
     gl_errors("prompts");
 #endif
     if ((g_shot_every && g_frame % g_shot_every == 0) || std::find(g_shot_frames.begin(), g_shot_frames.end(), g_frame) != g_shot_frames.end()) {
